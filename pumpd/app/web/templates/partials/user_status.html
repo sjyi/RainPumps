@@ -1,5 +1,12 @@
 <div class="card location-weather-card">
   <div class="location-weather-row">
+    <section class="lw-datetime" id="live-datetime" data-timezone="{{ config.timezone }}">
+      <p class="lw-label">Date &amp; time</p>
+      <p class="live-date" aria-live="polite">—</p>
+      <p class="live-time" aria-live="polite">—</p>
+      <p class="meta live-tz">{{ config.timezone }}</p>
+    </section>
+
     <section class="lw-location">
       <p class="lw-label">Location</p>
       <p class="location-name">{{ status.location.label }}</p>
@@ -14,6 +21,7 @@
         <div>
           <p class="current-temp">{{ status.current.temp_c | format_temp(config.display.units) }}</p>
           <p class="meta">{{ status.current.description }} · Humidity {{ status.current.humidity_pct | round(0) }}%</p>
+          <p class="meta">Observed {{ status.current.fetched_at | format_local(config.timezone) }} · {{ status.current.provider }}</p>
           {% if status.current.precipitation_mm > 0 %}
           <p class="meta">Precipitation now: {{ status.current.precipitation_mm | format_precip(config.display.units) }}</p>
           {% endif %}
@@ -71,7 +79,7 @@
     </div>
     {% endfor %}
   </div>
-  <p class="meta" style="margin-top:0.5rem">Bar height = rain probability. Pumps start automatically when rain is expected.</p>
+  <p class="meta" style="margin-top:0.5rem">Bar height = rain probability by hour. The current hour uses live observation when available (label “now”); later hours are forecast only. Pumps use observation first, then forecast.</p>
 </div>
 
 {% if status.forecast_7d_local %}

@@ -44,6 +44,38 @@ class OpenMeteoProvider(WeatherProvider):
             )
         return results
 
+    async def fetch_current(
+        self, latitude: float, longitude: float
+    ) -> CurrentConditions:
+        params: dict[str, str | int | float] = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "current": (
+                "temperature_2m,relative_humidity_2m,precipitation,rain,weather_code,is_day"
+            ),
+            "timezone": "UTC",
+        }
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.get(OPEN_METEO_URL, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+
+        current_data = data.get("current") or {}
+        precip_mm = float(current_data.get("precipitation") or 0)
+        rain_mm = float(current_data.get("rain") or 0)
+        has_precipitation = precip_mm > 0 or rain_mm > 0
+        return CurrentConditions(
+            temp_c=float(current_data.get("temperature_2m") or 0),
+            humidity_pct=float(current_data.get("relative_humidity_2m") or 0),
+            weather_code=int(current_data.get("weather_code") or 0),
+            precipitation_mm=precip_mm,
+            rain_mm=rain_mm if has_precipitation else 0.0,
+            is_day=bool(current_data.get("is_day", 1)),
+            fetched_at=datetime.now(UTC),
+            has_precipitation=has_precipitation,
+            provider=self.name,
+        )
+
     async def fetch_display(
         self, latitude: float, longitude: float, *, timezone: str = "UTC"
     ) -> tuple[CurrentConditions | None, list[DailyForecast]]:

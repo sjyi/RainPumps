@@ -25,22 +25,28 @@ class ForecastSignal(RainSignal):
         self.rules = rules
         self.weather = weather
 
+    def _observation_max_age(self) -> timedelta:
+        return timedelta(minutes=max(5, self.weather.current_poll_minutes * 3))
+
     def _observation_from_current(self, now: datetime) -> RainState | None:
-        max_age = timedelta(minutes=max(5, self.weather.current_poll_minutes * 3))
+        """Fresh stored current conditions override hourly forecast for is-raining-now."""
+        max_age = self._observation_max_age()
         with self.session_factory() as session:
             row = session.get(WeatherCurrentRow, 1)
             if not row or not row.provider:
                 return None
-            if row.provider != self.weather.display_provider:
+            if row.provider not in self.weather.providers:
                 return None
             fetched_at = _as_utc(row.fetched_at)
             if now - fetched_at > max_age:
                 return None
-            if not row.has_precipitation:
-                return None
+            is_raining = bool(row.has_precipitation)
+            rate = max(float(row.rain_mm or 0), 0.0)
+            if is_raining and rate <= 0:
+                rate = max(float(row.precipitation_mm or 0), 0.1)
             return RainState(
-                is_raining=True,
-                rate_mm_h=max(row.rain_mm, 0.1),
+                is_raining=is_raining,
+                rate_mm_h=rate,
                 confidence=0.95,
                 source="observation",
                 ts=fetched_at,

@@ -95,6 +95,7 @@ def runtime_settings_view(config: AppConfig, groups: list[dict[str, Any]]) -> di
 
     return {
         "system_max_runtime_minutes": system_default,
+        "post_rain_drain_minutes": config.rules.post_rain_drain_minutes,
         "devices": device_rows,
         "switches": switch_rows,
         "device_by_key": {row["key"]: row for row in device_rows},

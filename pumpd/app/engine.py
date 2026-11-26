@@ -104,8 +104,10 @@ def effective_raining(
     pop_threshold: int,
     mqtt_min_confidence: float,
 ) -> bool:
-    """Resolve whether it is raining now; MQTT overrides forecast when confident."""
+    """Resolve whether it is raining now; sensor/observation beat hourly forecast."""
     if rain.source == "mqtt" and rain.confidence >= mqtt_min_confidence:
+        return rain.is_raining
+    if rain.source == "observation":
         return rain.is_raining
     if rain.is_raining:
         return True
@@ -171,6 +173,8 @@ def _safety_trip(
     pump: PumpPhase,
     safety: SafetyFlags,
     max_runtime_minutes: int,
+    *,
+    is_raining_now: bool,
 ) -> tuple[bool, str]:
     if safety.engine_watchdog:
         return True, "engine evaluation watchdog"
@@ -180,9 +184,120 @@ def _safety_trip(
         and pump.phase != "post_rain_drain"
     ):
         return True, "stale forecast watchdog"
-    if pump.runtime_continuous_min >= max_runtime_minutes and pump.device_on:
-        return True, f"max runtime {max_runtime_minutes}min exceeded"
+    if (
+        not is_raining_now
+        and pump.runtime_continuous_min >= max_runtime_minutes
+        and pump.device_on
+    ):
+        return True, f"max dry run {max_runtime_minutes}min exceeded"
     return False, ""
+
+
+def _evaluate_auto_program(
+    p: PumpPhase,
+    *,
+    now: datetime,
+    rain: RainState,
+    rules: RulesConfig,
+    preempt: bool,
+    preempt_reason: str,
+    is_raining_now: bool,
+    mqtt_authoritative: bool,
+) -> tuple[PumpPhase, bool, str, Phase | None]:
+    """Rain-aware auto phase logic (pre_rain, running, post_rain_drain, idle)."""
+    want_on = False
+    reason = "default off"
+    new_phase: Phase | None = None
+
+    if rain.water_present is True:
+        want_on = True
+        reason = "float switch water present"
+        new_phase = "running"
+    elif rain.water_present is False and p.phase in ("running", "pre_rain", "post_rain_drain"):
+        if not p.sensor_dry_since:
+            p = replace(p, sensor_dry_since=now)
+        if p.sensor_dry_since and (now - p.sensor_dry_since) >= timedelta(
+            minutes=rules.sensor_dry_minutes
+        ):
+            want_on = False
+            reason = "float dry early stop"
+            new_phase = "idle"
+            p = replace(p, post_rain_drain_started_at=None, sensor_dry_since=None)
+        else:
+            want_on = p.device_on
+            reason = "float dry grace period"
+    elif mqtt_authoritative and not rain.is_raining and p.phase in (
+        "running",
+        "pre_rain",
+        "post_rain_drain",
+    ):
+        if not p.sensor_dry_since:
+            p = replace(p, sensor_dry_since=now)
+        if p.sensor_dry_since and (now - p.sensor_dry_since) >= timedelta(
+            minutes=rules.sensor_dry_minutes
+        ):
+            want_on = False
+            reason = "sensor dry early stop"
+            new_phase = "idle"
+            p = replace(p, post_rain_drain_started_at=None, sensor_dry_since=None)
+        else:
+            want_on = p.device_on
+            reason = "sensor dry grace period"
+    elif mqtt_authoritative and rain.is_raining and p.phase == "idle":
+        want_on = True
+        reason = "mqtt sensor reports rain"
+        new_phase = "running"
+    else:
+        p = replace(p, sensor_dry_since=None)
+
+        if _in_cooldown(p, now) and p.mode == "auto":
+            want_on = False
+            reason = "cooldown active"
+            new_phase = p.phase
+        elif p.phase == "idle":
+            if (preempt or is_raining_now) and not _in_cooldown(p, now):
+                want_on = True
+                reason = (
+                    preempt_reason if preempt else "rain detected now (forecast/MQTT)"
+                )
+                new_phase = "pre_rain" if not is_raining_now else "running"
+            else:
+                want_on = False
+                reason = preempt_reason if not preempt else "idle"
+        elif p.phase in ("pre_rain", "running"):
+            if is_raining_now or rain.water_present:
+                new_phase = "running"
+                if rules.duty_cycle.enabled:
+                    duty_on = _duty_should_be_on(p, now, rules)
+                    p = _advance_duty(p, duty_on, now)
+                    want_on = duty_on
+                    reason = "duty cycle"
+                else:
+                    want_on = True
+                    reason = "rain active"
+            else:
+                new_phase = "post_rain_drain"
+                p = replace(p, phase="post_rain_drain", post_rain_drain_started_at=now)
+                want_on = True
+                reason = "rain ended, post-rain drain started"
+        elif p.phase == "post_rain_drain":
+            started = p.post_rain_drain_started_at or now
+            elapsed = (now - started).total_seconds() / 60
+            if is_raining_now:
+                new_phase = "running"
+                want_on = True
+                reason = "rain resumed during drain"
+                p = replace(p, post_rain_drain_started_at=None)
+            elif elapsed >= rules.post_rain_drain_minutes:
+                want_on = False
+                reason = "post-rain drain complete"
+                new_phase = "idle"
+                p = replace(p, post_rain_drain_started_at=None)
+            else:
+                want_on = True
+                reason = f"post-rain drain ({elapsed:.0f}/{rules.post_rain_drain_minutes} min)"
+
+    return p, want_on, reason, new_phase
 
 
 def evaluate(
@@ -247,6 +362,10 @@ def evaluate(
         elif manual_expiry == "env_preempt":
             p = _clear_manual(p)
 
+        rain_active = is_raining_now or rain.water_present is True or preempt
+        if rain_active and p.mode in ("manual_on", "manual_off"):
+            p = _clear_manual(p)
+
         if not p.enabled:
             updated.append(p)
             continue
@@ -280,6 +399,7 @@ def evaluate(
             p,
             safety,
             max_runtime_by_pump.get(p.name, max(max_runtime_by_pump.values(), default=180)),
+            is_raining_now=is_raining_now,
         )
 
         # 1. Safety hard-stops (manual may override with approval)
@@ -288,107 +408,30 @@ def evaluate(
             reason = trip_reason
             new_phase = "idle"
             notify = True
-            if "max runtime" in trip_reason:
+            if "max dry run" in trip_reason:
+                p = _clear_manual(p)
                 p = replace(
                     p,
                     safety_tripped=True,
                     cooldown_until=now + timedelta(minutes=min_cooldown_minutes),
                 )
+        elif rain_active or p.mode == "auto":
+            p, want_on, reason, new_phase = _evaluate_auto_program(
+                p,
+                now=now,
+                rain=rain,
+                rules=rules,
+                preempt=preempt,
+                preempt_reason=preempt_reason,
+                is_raining_now=is_raining_now,
+                mqtt_authoritative=mqtt_authoritative,
+            )
         elif p.mode == "manual_on":
             want_on = True
             reason = "manual_on override"
         elif p.mode == "manual_off":
             want_on = False
             reason = "manual_off override"
-        elif rain.water_present is True:
-            want_on = True
-            reason = "float switch water present"
-            new_phase = "running"
-        elif rain.water_present is False and p.phase in ("running", "pre_rain", "post_rain_drain"):
-            if not p.sensor_dry_since:
-                p = replace(p, sensor_dry_since=now)
-            if p.sensor_dry_since and (now - p.sensor_dry_since) >= timedelta(
-                minutes=rules.sensor_dry_minutes
-            ):
-                want_on = False
-                reason = "float dry early stop"
-                new_phase = "idle"
-                p = replace(p, post_rain_drain_started_at=None, sensor_dry_since=None)
-            else:
-                want_on = p.device_on
-                reason = "float dry grace period"
-        elif mqtt_authoritative and not rain.is_raining and p.phase in (
-            "running",
-            "pre_rain",
-            "post_rain_drain",
-        ):
-            if not p.sensor_dry_since:
-                p = replace(p, sensor_dry_since=now)
-            if p.sensor_dry_since and (now - p.sensor_dry_since) >= timedelta(
-                minutes=rules.sensor_dry_minutes
-            ):
-                want_on = False
-                reason = "sensor dry early stop"
-                new_phase = "idle"
-                p = replace(p, post_rain_drain_started_at=None, sensor_dry_since=None)
-            else:
-                want_on = p.device_on
-                reason = "sensor dry grace period"
-        elif mqtt_authoritative and rain.is_raining and p.phase == "idle":
-            want_on = True
-            reason = "mqtt sensor reports rain"
-            new_phase = "running"
-        else:
-            p = replace(p, sensor_dry_since=None)
-
-            if _in_cooldown(p, now) and p.mode == "auto":
-                want_on = False
-                reason = "cooldown active"
-                new_phase = p.phase
-            elif p.phase == "idle":
-                if (preempt or is_raining_now) and not _in_cooldown(p, now):
-                    want_on = True
-                    reason = (
-                        preempt_reason
-                        if preempt
-                        else "rain detected now (forecast/MQTT)"
-                    )
-                    new_phase = "pre_rain" if not is_raining_now else "running"
-                else:
-                    want_on = False
-                    reason = preempt_reason if not preempt else "idle"
-            elif p.phase in ("pre_rain", "running"):
-                if is_raining_now or rain.water_present:
-                    new_phase = "running"
-                    if rules.duty_cycle.enabled:
-                        duty_on = _duty_should_be_on(p, now, rules)
-                        p = _advance_duty(p, duty_on, now)
-                        want_on = duty_on
-                        reason = "duty cycle"
-                    else:
-                        want_on = True
-                        reason = "rain active"
-                else:
-                    new_phase = "post_rain_drain"
-                    p = replace(p, phase="post_rain_drain", post_rain_drain_started_at=now)
-                    want_on = True
-                    reason = "rain ended, post-rain drain started"
-            elif p.phase == "post_rain_drain":
-                started = p.post_rain_drain_started_at or now
-                elapsed = (now - started).total_seconds() / 60
-                if is_raining_now:
-                    new_phase = "running"
-                    want_on = True
-                    reason = "rain resumed during drain"
-                    p = replace(p, post_rain_drain_started_at=None)
-                elif elapsed >= rules.post_rain_drain_minutes:
-                    want_on = False
-                    reason = "post-rain drain complete"
-                    new_phase = "idle"
-                    p = replace(p, post_rain_drain_started_at=None)
-                else:
-                    want_on = True
-                    reason = f"post-rain drain ({elapsed:.0f}/{rules.post_rain_drain_minutes} min)"
 
         if new_phase:
             p = replace(p, phase=new_phase)

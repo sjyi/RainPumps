@@ -76,3 +76,47 @@ async def test_forecast_signal_ignores_stale_observation() -> None:
     state = await signal.get_state()
     assert state.source == "forecast"
     assert state.is_raining is False
+
+
+@pytest.mark.asyncio
+async def test_forecast_signal_uses_dry_observation_over_forecast() -> None:
+    session_factory = init_db("sqlite:///:memory:")
+    from app.models import ForecastRow
+
+    weather = WeatherConfig(
+        providers=["open_meteo"],
+        display_provider="accuweather",
+    )
+    signal = ForecastSignal(session_factory, RulesConfig(), weather)
+    now = datetime.now(UTC)
+
+    with session_factory() as session:
+        session.add(
+            WeatherCurrentRow(
+                id=1,
+                temp_c=22.0,
+                humidity_pct=80.0,
+                weather_code=3,
+                precipitation_mm=0.0,
+                rain_mm=0.0,
+                is_day=True,
+                fetched_at=now,
+                provider="open_meteo",
+                has_precipitation=False,
+                weather_text="Overcast",
+            )
+        )
+        session.add(
+            ForecastRow(
+                provider="open_meteo",
+                hour_ts=now.replace(minute=0, second=0, microsecond=0),
+                pop_pct=90.0,
+                rain_mm=2.0,
+                fetched_at=now,
+            )
+        )
+        session.commit()
+
+    state = await signal.get_state()
+    assert state.source == "observation"
+    assert state.is_raining is False

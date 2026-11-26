@@ -205,7 +205,7 @@ def test_watchdog_mqtt_exception_keeps_running() -> None:
 
 
 def test_max_runtime_cutoff() -> None:
-    rain = RainState(True, 1.0, 0.9, "mqtt", NOW)
+    rain = RainState(False, 0, 0.7, "forecast", NOW)
     pump = _pump(phase="running", device_on=True, runtime_continuous_min=60)
     result = evaluate(
         now=NOW,
@@ -219,6 +219,22 @@ def test_max_runtime_cutoff() -> None:
     )
     assert any(c.action == "turn_off" for c in result.commands)
     assert result.pumps[0].cooldown_until is not None
+    assert result.pumps[0].mode == "auto"
+
+
+def test_max_dry_run_not_applied_while_raining() -> None:
+    rain = RainState(True, 1.0, 0.9, "mqtt", NOW)
+    pump = _pump(phase="running", device_on=True, runtime_continuous_min=120)
+    result = evaluate(
+        now=NOW,
+        rain=rain,
+        forecast_window=[],
+        pumps=[pump],
+        rules=_rules(),
+        safety=SafetyFlags(),
+        max_runtime_by_pump={"north_pump": 60},
+    )
+    assert not any(c.action == "turn_off" for c in result.commands)
 
 
 def test_per_pump_max_runtime_limit() -> None:
@@ -234,9 +250,10 @@ def test_per_pump_max_runtime_limit() -> None:
         max_runtime_by_pump={"slow_pump": 120},
     )
     assert not any(c.action == "turn_off" for c in result.commands)
+    dry_rain = RainState(False, 0, 0.7, "forecast", NOW)
     result = evaluate(
         now=NOW,
-        rain=rain,
+        rain=dry_rain,
         forecast_window=[],
         pumps=[replace(pump, runtime_continuous_min=120)],
         rules=_rules(),
@@ -244,7 +261,44 @@ def test_per_pump_max_runtime_limit() -> None:
         max_runtime_by_pump={"slow_pump": 120},
     )
     assert any(c.action == "turn_off" for c in result.commands)
-    assert "max runtime 120min exceeded" in result.commands[0].reason
+    assert "max dry run 120min exceeded" in result.commands[0].reason
+
+
+def test_rain_overrides_manual_off() -> None:
+    rain = RainState(True, 1.0, 0.9, "mqtt", NOW)
+    pump = _pump(mode="manual_off", device_on=False)
+    result = evaluate(
+        now=NOW,
+        rain=rain,
+        forecast_window=[],
+        pumps=[pump],
+        rules=_rules(),
+        safety=SafetyFlags(),
+        max_runtime_by_pump={"north_pump": 60},
+    )
+    assert any(c.action == "turn_on" for c in result.commands)
+    assert result.pumps[0].mode == "auto"
+
+
+def test_max_dry_run_reverts_manual_on_to_auto() -> None:
+    rain = RainState(False, 0, 0.7, "forecast", NOW)
+    pump = _pump(
+        mode="manual_on",
+        device_on=True,
+        phase="running",
+        runtime_continuous_min=60,
+    )
+    result = evaluate(
+        now=NOW,
+        rain=rain,
+        forecast_window=[],
+        pumps=[pump],
+        rules=_rules(),
+        safety=SafetyFlags(),
+        max_runtime_by_pump={"north_pump": 60},
+    )
+    assert any(c.action == "turn_off" for c in result.commands)
+    assert result.pumps[0].mode == "auto"
 
 
 def test_manual_on_overrides_automation() -> None:
@@ -351,9 +405,9 @@ def test_sensor_dry_stops_post_rain_drain() -> None:
     assert result.pumps[0].phase == "idle"
 
 
-def test_manual_off_overrides_automation() -> None:
+def test_rain_overrides_manual_off_when_pump_on() -> None:
     rain = RainState(True, 2.0, 0.9, "mqtt", NOW)
-    pump = _pump(mode="manual_off", device_on=True)
+    pump = _pump(mode="manual_off", device_on=True, phase="running")
     result = evaluate(
         now=NOW,
         rain=rain,
@@ -363,7 +417,8 @@ def test_manual_off_overrides_automation() -> None:
         safety=SafetyFlags(),
         max_runtime_by_pump={"north_pump": 60},
     )
-    assert any(c.action == "turn_off" for c in result.commands)
+    assert not any(c.action == "turn_off" for c in result.commands)
+    assert result.pumps[0].mode == "auto"
 
 
 def test_manual_revert_to_auto() -> None:

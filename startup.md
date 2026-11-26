@@ -57,6 +57,9 @@ SMARTTHINGS_PAT=your_pat_here
 API_KEY=your_api_key_here          # if api.auth_enabled: true
 SMTP_PASSWORD=your_smtp_password   # if SMTP notifications enabled
 
+# AccuWeather (recommended if you use the AccuWeather app for “raining now”)
+ACCUWEATHER_API_KEY=your_key_here  # developers.accuweather.com — set weather.display_provider: accuweather
+
 # Tuya cloud (optional — for Admin device import)
 TUYA_API_KEY=
 TUYA_API_SECRET=

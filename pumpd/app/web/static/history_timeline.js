@@ -166,6 +166,122 @@
     }
   }
 
+  function formatDateBandLabel(ms, timeZone) {
+    try {
+      return new Date(ms).toLocaleDateString(undefined, {
+        timeZone,
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+      });
+    } catch {
+      return formatDateOnly(ms, timeZone, false);
+    }
+  }
+
+  function localMidnightMs(ms, timeZone) {
+    const p = localParts(ms, timeZone);
+    return msFromLocalParts(
+      { year: p.year, month: p.month, day: p.day, hour: 0, minute: 0, second: 0 },
+      timeZone
+    );
+  }
+
+  function nextLocalMidnightMs(ms, timeZone) {
+    const p = localParts(ms, timeZone);
+    return msFromLocalParts(
+      { year: p.year, month: p.month, day: p.day + 1, hour: 0, minute: 0, second: 0 },
+      timeZone
+    );
+  }
+
+  function sameLocalDay(aMs, bMs, timeZone) {
+    const a = localParts(aMs, timeZone);
+    const b = localParts(bMs, timeZone);
+    return a.year === b.year && a.month === b.month && a.day === b.day;
+  }
+
+  function previousLocalMidnightMs(ms, timeZone) {
+    const p = localParts(ms, timeZone);
+    return msFromLocalParts(
+      { year: p.year, month: p.month, day: p.day - 1, hour: 0, minute: 0, second: 0 },
+      timeZone
+    );
+  }
+
+  function collectMidnightGridTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone) {
+    const ticks = [];
+    let cursor = localMidnightMs(rangeEndMs, timeZone);
+    const guard = rangeStartMs - MINUTE_MS;
+    while (cursor >= guard) {
+      if (cursor >= rangeStartMs && cursor <= rangeEndMs) {
+        ticks.push({
+          ms: cursor,
+          x: msToX(cursor, rangeStartMs, pxPerMinute),
+          midnight: true,
+        });
+      }
+      cursor = previousLocalMidnightMs(cursor, timeZone);
+    }
+    return ticks;
+  }
+
+  function buildGridTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone) {
+    const intervalMin = chooseTickIntervalMin(pxPerMinute);
+    const intervalMs = intervalMin * MINUTE_MS;
+    const byKey = new Map();
+
+    function addTick(tick) {
+      const key = Math.round(tick.x);
+      const existing = byKey.get(key);
+      if (!existing || tick.midnight) {
+        byKey.set(key, tick);
+      }
+    }
+
+    let cursor = snapLocalTime(rangeEndMs, intervalMin, timeZone);
+    const guard = rangeStartMs - intervalMs * 2;
+    while (cursor >= guard) {
+      if (cursor >= rangeStartMs - intervalMs * 0.5 && cursor <= rangeEndMs + intervalMs * 0.5) {
+        addTick({
+          ms: cursor,
+          x: msToX(cursor, rangeStartMs, pxPerMinute),
+          midnight: isLocalMidnight(cursor, timeZone),
+        });
+      }
+      cursor -= intervalMs;
+    }
+
+    for (const tick of collectMidnightGridTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone)) {
+      addTick(tick);
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => a.x - b.x);
+  }
+
+  function buildDayBands(rangeStartMs, rangeEndMs, pxPerMinute, timeZone) {
+    const bands = [];
+    let cursor = localMidnightMs(rangeStartMs, timeZone);
+    if (cursor < rangeStartMs) {
+      // rangeStart is after midnight on that day — band starts at rangeStart
+    }
+    while (cursor < rangeEndMs) {
+      const bandStart = Math.max(cursor, rangeStartMs);
+      const bandEnd = Math.min(nextLocalMidnightMs(cursor, timeZone), rangeEndMs);
+      if (bandEnd > bandStart) {
+        const left = msToX(bandStart, rangeStartMs, pxPerMinute);
+        const right = msToX(bandEnd, rangeStartMs, pxPerMinute);
+        bands.push({
+          left,
+          width: Math.max(right - left, 24),
+          label: formatDateBandLabel(cursor, timeZone),
+        });
+      }
+      cursor = nextLocalMidnightMs(cursor, timeZone);
+    }
+    return bands;
+  }
+
   function chooseTickIntervalMin(pxPerMinute) {
     const minMinutes = MIN_TICK_SPACING_PX / pxPerMinute;
     return TICK_INTERVALS_MIN.find((interval) => interval >= minMinutes) || 10080;
@@ -186,57 +302,28 @@
     return msFromLocalParts({ ...p, minute }, timeZone);
   }
 
-  function formatAxisTickLabel(ms, intervalMin, timeZone) {
+  function formatAxisTickLabel(ms, intervalMin, timeZone, prevMs) {
     const midnight = isLocalMidnight(ms, timeZone);
+    const dateLabel = formatDateBandLabel(ms, timeZone);
     if (intervalMin >= 1440) {
-      return { primary: formatDateOnly(ms, timeZone, false), secondary: null, major: true };
+      return { primary: dateLabel, secondary: null, major: true, midnight };
     }
     if (midnight) {
-      return { primary: formatDateOnly(ms, timeZone, intervalMin < 720), secondary: null, major: true };
+      return {
+        primary: dateLabel,
+        secondary: formatTimeOnly(ms, timeZone, false),
+        major: true,
+        midnight,
+      };
     }
-    if (intervalMin >= 360) {
-      return { primary: formatTimeOnly(ms, timeZone, false), secondary: null, major: false };
-    }
-    if (intervalMin >= 60) {
-      return { primary: formatTimeOnly(ms, timeZone, intervalMin < 120), secondary: null, major: false };
-    }
-    return { primary: formatTimeOnly(ms, timeZone, true), secondary: null, major: false };
-  }
-
-  function buildAdaptiveTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone) {
-    const intervalMin = chooseTickIntervalMin(pxPerMinute);
-    const intervalMs = intervalMin * MINUTE_MS;
-    const ticks = [];
-
-    let cursor = snapLocalTime(rangeEndMs, intervalMin, timeZone);
-    const guard = rangeStartMs - intervalMs * 2;
-    while (cursor >= guard) {
-      if (cursor >= rangeStartMs - intervalMs * 0.5 && cursor <= rangeEndMs + intervalMs * 0.5) {
-        const x = msToX(cursor, rangeStartMs, pxPerMinute);
-        const fmt = formatAxisTickLabel(cursor, intervalMin, timeZone);
-        ticks.push({
-          ms: cursor,
-          x,
-          label: fmt.primary,
-          secondary: fmt.secondary,
-          major: fmt.major,
-          isNow: false,
-        });
-      }
-      cursor -= intervalMs;
-    }
-
-    ticks.push({
-      ms: rangeEndMs,
-      x: msToX(rangeEndMs, rangeStartMs, pxPerMinute),
-      label: "Now",
-      secondary: null,
-      major: true,
-      isNow: true,
-    });
-
-    ticks.sort((a, b) => a.x - b.x);
-    return decrowdTicks(ticks);
+    const dayChanged = prevMs != null && !sameLocalDay(ms, prevMs, timeZone);
+    const primary = formatTimeOnly(ms, timeZone, intervalMin < 120);
+    return {
+      primary,
+      secondary: dayChanged ? dateLabel : null,
+      major: intervalMin >= 360 || dayChanged,
+      midnight,
+    };
   }
 
   function decrowdTicks(ticks) {
@@ -255,6 +342,8 @@
         out.push(tick);
       } else if (tick.major && !last.major) {
         out[out.length - 1] = tick;
+      } else if (tick.midnight && !last.midnight) {
+        out[out.length - 1] = tick;
       }
     }
     if (nowTick) {
@@ -266,20 +355,80 @@
     return out;
   }
 
-  function renderTimeAxis(rangeStartMs, rangeEndMs, pxPerMinute, timeZone) {
-    const width = trackWidthPx(rangeStartMs, rangeEndMs, pxPerMinute);
-    const ticks = buildAdaptiveTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone);
-    const tickHtml = ticks
+  function buildTimelineTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone) {
+    const intervalMin = chooseTickIntervalMin(pxPerMinute);
+    const gridTicks = buildGridTicks(rangeStartMs, rangeEndMs, pxPerMinute, timeZone);
+
+    const labelCandidates = gridTicks.map((tick) => ({
+      ms: tick.ms,
+      x: tick.x,
+      major: tick.midnight,
+      midnight: tick.midnight,
+      isNow: false,
+      label: "",
+      secondary: null,
+    }));
+    labelCandidates.push({
+      ms: rangeEndMs,
+      x: msToX(rangeEndMs, rangeStartMs, pxPerMinute),
+      major: true,
+      midnight: false,
+      isNow: true,
+      label: "Now",
+      secondary: null,
+    });
+
+    const decrowded = decrowdTicks(labelCandidates);
+    let prevMs = null;
+    const labelTicks = decrowded.map((tick) => {
+      if (tick.isNow) return tick;
+      const fmt = formatAxisTickLabel(tick.ms, intervalMin, timeZone, prevMs);
+      prevMs = tick.ms;
+      return {
+        ...tick,
+        label: fmt.primary,
+        secondary: fmt.secondary,
+        major: fmt.major || tick.midnight,
+        midnight: fmt.midnight,
+      };
+    });
+
+    return { gridTicks, labelTicks, intervalMin };
+  }
+
+  function renderGridColumn(gridTicks, trackWidth, labelWidth) {
+    const html = (gridTicks || [])
+      .map((tick) => {
+        const cls = tick.midnight ? "tl-vline tl-vline-midnight" : "tl-vline";
+        return `<span class="${cls}" style="left:${tick.x}px"></span>`;
+      })
+      .join("");
+    return `<div class="tl-grid-column" style="left:${labelWidth}px;width:${trackWidth}px" aria-hidden="true">${html}</div>`;
+  }
+
+  function renderDateBand(bands, trackWidth) {
+    const bandHtml = (bands || [])
+      .map((band) => {
+        const title = band.label;
+        return `<span class="tl-date-band" style="left:${band.left}px;width:${band.width}px" title="${escapeAttr(title)}">${escapeAttr(band.label)}</span>`;
+      })
+      .join("");
+    return `<div class="tl-date-track" style="width:${trackWidth}px">${bandHtml}</div>`;
+  }
+
+  function renderTimeAxis(labelTicks, trackWidth) {
+    const tickHtml = (labelTicks || [])
       .map((tick) => {
         const cls = [
           "tl-axis-tick",
           tick.isNow ? "tl-axis-now" : "",
           tick.major ? "tl-axis-major" : "tl-axis-minor",
+          tick.midnight ? "tl-axis-midnight" : "",
         ]
           .filter(Boolean)
           .join(" ");
-        const anchor = tick.isNow ? "tl-axis-tick-end" : "";
         const transform = tick.isNow ? "transform:translateX(-100%);" : "transform:translateX(-50%);";
+        const anchor = tick.isNow ? "tl-axis-tick-end" : "";
         const secondary = tick.secondary
           ? `<span class="tl-axis-tick-sub">${escapeAttr(tick.secondary)}</span>`
           : "";
@@ -287,15 +436,7 @@
       })
       .join("");
 
-    const gridHtml = ticks
-      .filter((tick) => !tick.isNow)
-      .map((tick) => {
-        const gridCls = tick.major ? "tl-axis-grid-major" : "tl-axis-grid-minor";
-        return `<span class="tl-axis-grid ${gridCls}" style="left:${tick.x}px"></span>`;
-      })
-      .join("");
-
-    return `<div class="tl-axis" style="width:${width}px;height:28px;">${gridHtml}${tickHtml}<span class="tl-axis-line"></span></div>`;
+    return `<div class="tl-axis" style="width:${trackWidth}px">${tickHtml}<span class="tl-axis-line"></span></div>`;
   }
 
   function segmentWidth(startMs, endMs, rangeStartMs, pxPerMinute, kind) {
@@ -420,7 +561,16 @@
 
     const viewportLabel = viewportHours >= 168 ? "7 days" : `${Math.round(viewportHours)}h view`;
 
-    const axis = renderTimeAxis(rangeStartMs, rangeEndMs, pxPerMinute, timeZone);
+    const { gridTicks, labelTicks } = buildTimelineTicks(
+      rangeStartMs,
+      rangeEndMs,
+      pxPerMinute,
+      timeZone
+    );
+    const dayBands = buildDayBands(rangeStartMs, rangeEndMs, pxPerMinute, timeZone);
+    const gridColumn = renderGridColumn(gridTicks, trackWidth, LABEL_WIDTH);
+    const dateBand = renderDateBand(dayBands, trackWidth);
+    const axis = renderTimeAxis(labelTicks, trackWidth);
     const systemTrack = renderLinearTrack(
       data.system.segments,
       data.markers,
@@ -513,8 +663,13 @@
       </div>
       <div class="tl-scroll" id="history-timeline-scroll">
         <div class="tl-scroll-inner" style="min-width:${innerWidth}px">
+          ${gridColumn}
+          <div class="tl-date-row" style="min-width:${innerWidth}px">
+            <div class="tl-label tl-axis-label" style="width:${LABEL_WIDTH}px">Date</div>
+            <div class="tl-track-wrap tl-date-wrap" style="width:${trackWidth}px">${dateBand}</div>
+          </div>
           <div class="tl-axis-row" style="min-width:${innerWidth}px">
-            <div class="tl-label tl-axis-label" style="width:${LABEL_WIDTH}px">Timeline</div>
+            <div class="tl-label tl-axis-label" style="width:${LABEL_WIDTH}px">Time</div>
             <div class="tl-track-wrap tl-axis-wrap" style="width:${trackWidth}px">${axis}</div>
           </div>
           ${rows}

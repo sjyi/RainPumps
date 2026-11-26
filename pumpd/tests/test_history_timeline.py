@@ -138,7 +138,7 @@ def test_failed_turn_on_inferred_when_followed_by_turn_off() -> None:
             "1st_fl_roof_101_switch_3",
             "turn_off",
             turned_off,
-            reason="max runtime 60min exceeded",
+            reason="max dry run 60min exceeded",
             details_json='{"success": true}',
         ),
     ]

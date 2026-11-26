@@ -10,12 +10,13 @@ Day-to-day operation of the rooftop rain pump controller after initial setup. Fo
 
 pumpd evaluates rules every **10 minutes** (default) using forecast data, optional MQTT sensor input, and per-pump state. Decision priority (highest wins):
 
-1. **Safety hard-stops** — max runtime, cooldown, stale forecast, engine watchdog
-2. **Manual mode** — `manual_on` / `manual_off` (can override safety **only** with approval; see §4)
-3. **Float switch** — `water_present=true` forces run (Phase 2)
-4. **MQTT sensor** — authoritative for current rain when confidence ≥ threshold (Phase 2)
-5. **Forecast rules** — pre-emptive start, continue while raining, post-rain drain
-6. **Default** — off
+1. **Safety hard-stops** — max dry run (when not raining), cooldown, stale forecast, engine watchdog
+2. **Rain priority** — when rain is detected (sensor, forecast, pre-empt, or float water present), all pumps run in auto rain program regardless of manual mode
+3. **Manual mode** — `manual_on` / `manual_off` when dry (can override safety **only** with approval; see §4)
+4. **Float switch** — `water_present=true` forces run (Phase 2)
+5. **MQTT sensor** — authoritative for current rain when confidence ≥ threshold (Phase 2)
+6. **Forecast rules** — pre-emptive start, continue while raining, post-rain drain
+7. **Default** — off
 
 ### Pump phases (auto mode)
 
@@ -71,7 +72,7 @@ Everything on the user dashboard, plus:
 |---------|---------|
 | **Import pumps** | Discover/import devices, fleet sync, clear local devices (§11) |
 | **Device & switch names** | Edit display names; optional cloud push (§13) |
-| **Max runtime** | Per-device/switch continuous runtime limits (§13) |
+| **Max dry run time** | Per-device/switch continuous dry-runtime limits (§13); no limit while raining |
 | **Device display order** | Drag-and-drop order on User and Admin panels |
 | **Location** | Map pin, address, geocode search |
 | **Display units** | Imperial (°F, in) or metric (°C, mm) |
@@ -204,7 +205,7 @@ curl -s http://localhost:8080/api/simulate/status | jq
 
 ## 4. Manual overrides and safety approval
 
-Manual mode normally overrides forecast automation. **Safety hard-stops** (stale forecast, engine watchdog, max runtime) block manual mode **unless you explicitly approve the override**.
+Manual mode overrides forecast automation **when it is not raining**. When rain is detected, manual mode is cleared and all pumps follow the rain program. **Safety hard-stops** (stale forecast, engine watchdog, max dry run when dry) block manual mode **unless you explicitly approve the override**. Exceeding max dry run turns the pump off and reverts it to auto mode.
 
 ### Set mode via API
 
@@ -376,11 +377,11 @@ Edit `config.yaml` and restart pumpd (`docker compose restart pumpd`).
 | `rules.precip_probability_threshold` | 70% | Lower = more aggressive pre-emptive starts |
 | `rules.precip_amount_threshold_mm` | 2.0 mm | Sum of rain in lookahead window |
 | `rules.lookahead_hours` | 2 | How far ahead to pre-empt |
-| `rules.post_rain_drain_minutes` | 30 | Drain time after rain ends |
+| `rules.post_rain_drain_minutes` | 60 | Drain time after rain ends (Admin configurable) |
 | `rules.sensor_dry_minutes` | 10 | Sensor/float dry grace before early stop |
 | `rules.manual_revert_minutes` | 5 | Default manual override duration |
 | `rules.duty_cycle` | disabled | Enable to cycle on/off during rain |
-| `safety.max_continuous_runtime_minutes` | 180 | Dry-run protection (override per device in Admin) |
+| `safety.max_continuous_runtime_minutes` | 180 | Max dry-run protection when not raining (override per device in Admin) |
 | `safety.min_cooldown_minutes` | 15 | Block auto restart after safety trip |
 | `safety.watchdog_stale_forecast_hours` | 3 | Force off if no fresh forecast |
 | `devices.control_mode` | auto | `local`, `cloud`, or `auto` command path |
@@ -577,9 +578,11 @@ Explicit labels you set in Admin are not overwritten by the next Meross/Tuya imp
 
 **Admin → Display units:** toggle imperial vs metric for temperatures and precipitation on dashboards and APIs.
 
-### Max runtime
+**Weather sync:** Current conditions and hourly forecasts poll together on the same schedule. Rain detection uses **live observation** (when fresh) for “raining now”; hourly bars show forecast probability except the **now** hour, which follows observation. Set `weather.display_provider` to a provider in `weather.providers` (e.g. `open_meteo` if AccuWeather is not configured). Stale current data is hidden on the dashboard until the next successful poll.
 
-**Admin → Max runtime:** system default (3 h) plus optional per-device and per-switch overrides. Pumps turn off after continuous runtime exceeds the effective limit (switch > device > system).
+### Max dry run time
+
+**Admin → Max dry run time:** system default (3 h) plus optional per-device and per-switch overrides. Pumps turn off after continuous **dry** runtime exceeds the effective limit (switch > device > system). **There is no runtime limit while it is raining.** Also configure **post-rain drain duration** (default 60 minutes).
 
 ### Device display order
 

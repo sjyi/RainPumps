@@ -21,6 +21,10 @@ die() { log "ERROR: $*"; exit 1; }
 
 chmod +x "${SCRIPT_DIR}/start_system.sh" \
          "${SCRIPT_DIR}/stop_system.sh" \
+         "${SCRIPT_DIR}/rebuild_system.sh" \
+         "${SCRIPT_DIR}/restart_service.sh" \
+         "${SCRIPT_DIR}/wait_for_docker.sh" \
+         "${SCRIPT_DIR}/check_service.sh" \
          "${SCRIPT_DIR}/rainpumps_watchdog.sh" 2>/dev/null || true
 
 [[ -d "${PUMPD_DIR}" ]] || die "pumpd directory not found: ${PUMPD_DIR}"
@@ -29,15 +33,27 @@ command -v curl >/dev/null 2>&1 || die "curl is not installed (needed for health
 
 mkdir -p "${LOG_DIR}"
 
-generate_unit() {
-  cat <<EOF
-[Unit]
-Description=Rain Roof Pumps (pumpd Docker stack)
-Documentation=file://${SCRIPT_DIR}/startup.md
-After=docker.service network-online.target
-Wants=network-online.target
-Requires=docker.service
+# System units may depend on docker.service; user units cannot (Docker is a system service).
+detect_docker_unit() {
+  local candidates=(
+    docker.service
+    snap.docker.dockerd.service
+    docker.io.service
+    containerd.service
+  )
+  local name
+  for name in "${candidates[@]}"; do
+    if systemctl is-active --quiet "${name}" 2>/dev/null \
+      || systemctl show -p LoadState --value "${name}" 2>/dev/null | grep -qE 'loaded|active'; then
+      printf '%s' "${name}"
+      return 0
+    fi
+  done
+  printf '%s' "docker.service"
+}
 
+generate_unit_common() {
+  cat <<EOF
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -50,16 +66,46 @@ ExecStart=${SCRIPT_DIR}/start_system.sh
 ExecStop=${SCRIPT_DIR}/stop_system.sh
 TimeoutStartSec=300
 TimeoutStopSec=60
+EOF
+}
+
+generate_unit_system() {
+  local docker_unit
+  docker_unit="$(detect_docker_unit)"
+  cat <<EOF
+[Unit]
+Description=Rain Roof Pumps (pumpd Docker stack)
+Documentation=file://${SCRIPT_DIR}/startup.md
+After=${docker_unit} network-online.target
+Wants=network-online.target ${docker_unit}
+
+$(generate_unit_common)
 
 [Install]
 WantedBy=multi-user.target
 EOF
 }
 
+generate_unit_user() {
+  cat <<EOF
+[Unit]
+Description=Rain Roof Pumps (pumpd Docker stack)
+Documentation=file://${SCRIPT_DIR}/startup.md
+After=network-online.target
+Wants=network-online.target
+
+$(generate_unit_common)
+ExecStartPre=${SCRIPT_DIR}/wait_for_docker.sh
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
 install_systemd_system() {
   local unit_file="/etc/systemd/system/${SERVICE_NAME}.service"
   log "Installing systemd unit: ${unit_file}"
-  generate_unit | tee "${unit_file}" >/dev/null
+  generate_unit_system | tee "${unit_file}" >/dev/null
   systemctl daemon-reload
   systemctl enable "${SERVICE_NAME}.service"
   systemctl start "${SERVICE_NAME}.service"
@@ -71,7 +117,7 @@ install_systemd_user() {
   local unit_file="${unit_dir}/${SERVICE_NAME}.service"
   mkdir -p "${unit_dir}"
   log "Installing user systemd unit: ${unit_file}"
-  generate_unit | sed 's/WantedBy=multi-user.target/WantedBy=default.target/' >"${unit_file}"
+  generate_unit_user >"${unit_file}"
   systemctl --user daemon-reload
   systemctl --user enable "${SERVICE_NAME}.service"
   systemctl --user start "${SERVICE_NAME}.service"
@@ -137,7 +183,7 @@ install_systemd() {
 
   if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
     log "Installing system-wide service with sudo"
-    generate_unit | sudo tee "/etc/systemd/system/${SERVICE_NAME}.service" >/dev/null
+    generate_unit_system | sudo tee "/etc/systemd/system/${SERVICE_NAME}.service" >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl enable "${SERVICE_NAME}.service"
     sudo systemctl start "${SERVICE_NAME}.service"

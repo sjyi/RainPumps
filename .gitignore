@@ -8,6 +8,7 @@ tuya-raw.json
 snapshot.json
 
 # Runtime and local data
+logs/
 pumpd/data/
 data/
 *.db

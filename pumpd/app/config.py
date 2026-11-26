@@ -31,6 +31,18 @@ class WeatherConfig(BaseModel):
             raise ValueError("weather.current_poll_minutes must be at least 5")
         return self
 
+    def resolved_current_provider(self, available: set[str]) -> str:
+        """Provider used for live conditions and rain observation."""
+        preferred = self.display_provider
+        if preferred in self.providers and preferred in available:
+            return preferred
+        for name in self.providers:
+            if name in available:
+                return name
+        if "open_meteo" in available:
+            return "open_meteo"
+        return preferred
+
 
 class DutyCycleConfig(BaseModel):
     enabled: bool = False
@@ -43,7 +55,7 @@ class RulesConfig(BaseModel):
     precip_probability_threshold: int = 70
     precip_amount_threshold_mm: float = 2.0
     lookahead_hours: int = 2
-    post_rain_drain_minutes: int = 30
+    post_rain_drain_minutes: int = 60
     sensor_dry_minutes: int = 10
     manual_revert_minutes: int = 5
     duty_cycle: DutyCycleConfig = Field(default_factory=DutyCycleConfig)
@@ -375,8 +387,9 @@ def save_runtime_settings(
     safety: SafetyConfig,
     device_runtime: list[DeviceRuntimeOverride],
     pump_runtime: dict[str, int | None],
+    post_rain_drain_minutes: int | None = None,
 ) -> None:
-    """Persist system, device, and per-switch max runtime settings."""
+    """Persist system, device, per-switch max runtime, and optional drain duration."""
     config_path = Path(path)
     data: dict[str, Any] = {}
     if config_path.exists():
@@ -408,6 +421,13 @@ def save_runtime_settings(
         else:
             by_name[name]["max_runtime_minutes"] = minutes
     data["pumps"] = list(by_name.values())
+
+    if post_rain_drain_minutes is not None:
+        rules = data.setdefault("rules", {})
+        if not isinstance(rules, dict):
+            rules = {}
+            data["rules"] = rules
+        rules["post_rain_drain_minutes"] = post_rain_drain_minutes
 
     with config_path.open("w", encoding="utf-8") as f:
         yaml.dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)

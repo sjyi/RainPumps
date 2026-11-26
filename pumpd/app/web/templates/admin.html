@@ -91,6 +91,7 @@
     scrollbar-gutter: stable;
     scrollbar-width: thin;
     scrollbar-color: #9ca3af #e5e7eb;
+    position: relative;
   }
   .tl-scroll::-webkit-scrollbar {
     height: 11px;
@@ -107,7 +108,76 @@
   .tl-scroll::-webkit-scrollbar-thumb:hover {
     background: #6b7280;
   }
-  .tl-scroll-inner { min-width: min-content; }
+  .tl-scroll-inner {
+    min-width: min-content;
+    position: relative;
+  }
+  .tl-grid-column {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .tl-vline {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    border-left: 1px dashed rgba(148, 163, 184, 0.65);
+    transform: translateX(-0.5px);
+    pointer-events: none;
+  }
+  .tl-vline-midnight {
+    border-left: 2px dashed rgba(30, 41, 59, 0.85);
+  }
+  .tl-date-row {
+    display: flex;
+    align-items: stretch;
+    min-height: 30px;
+    border-bottom: 1px solid #e5e7eb;
+    position: relative;
+    z-index: 1;
+  }
+  .tl-date-row .tl-label,
+  .tl-axis-row .tl-label {
+    background: #f8fafc;
+  }
+  .tl-date-wrap,
+  .tl-axis-wrap,
+  .tl-track-wrap {
+    background: transparent;
+  }
+  .tl-date-wrap {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+  .tl-date-track {
+    position: relative;
+    height: 24px;
+    z-index: 1;
+  }
+  .tl-date-band {
+    position: absolute;
+    top: 0;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 0 0.4rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #1e293b;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    z-index: 3;
+  }
   .tl-scroll-nav {
     display: flex;
     gap: 0.35rem;
@@ -122,6 +192,8 @@
     display: flex;
     align-items: stretch;
     min-height: 28px;
+    position: relative;
+    z-index: 1;
   }
   .tl-label {
     flex-shrink: 0;
@@ -184,10 +256,10 @@
     display: flex;
     align-items: center;
     padding: 0.2rem 0.5rem;
+    z-index: 1;
   }
   .tl-row-aggregate .tl-track-wrap {
     min-height: 30px;
-    background: linear-gradient(180deg, #fafafa 0%, #fff 100%);
   }
   .tl-row-switch .tl-track-wrap {
     min-height: 26px;
@@ -195,6 +267,7 @@
   .tl-track {
     position: relative;
     height: 18px;
+    z-index: 1;
   }
   .tl-track-switch {
     height: 18px;
@@ -218,6 +291,7 @@
     top: 2px;
     height: 14px;
     border-radius: 3px;
+    z-index: 1;
   }
   .tl-track-switch .tl-seg {
     top: 2px;
@@ -282,6 +356,7 @@
     border-radius: 2px;
     transform: translateX(-3px);
     pointer-events: auto;
+    z-index: 3;
   }
   .tl-marker-on { background: #047857; box-shadow: 0 0 0 1px #fff; }
   .tl-marker-off { background: #9ca3af; box-shadow: 0 0 0 1px #fff; }
@@ -589,8 +664,9 @@
   .tl-axis-wrap { padding-top: 0.15rem; padding-bottom: 0.1rem; }
   .tl-axis {
     position: relative;
-    height: 28px;
+    height: 38px;
     border-bottom: 2px solid #cbd5e1;
+    z-index: 1;
   }
   .tl-axis-grid {
     position: absolute;
@@ -626,7 +702,7 @@
     white-space: nowrap;
     font-weight: 500;
     line-height: 1.1;
-    z-index: 1;
+    z-index: 3;
   }
   .tl-axis-tick-minor {
     font-size: 0.64rem;
@@ -636,6 +712,11 @@
   .tl-axis-tick-major {
     font-weight: 600;
     color: #4b5563;
+  }
+  .tl-axis-tick-midnight {
+    font-weight: 700;
+    color: #334155;
+    font-size: 0.72rem;
   }
   .tl-axis-tick-sub {
     display: block;
@@ -842,15 +923,19 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
 
 <div class="card" id="runtime-section">
   <div class="section-header">
-    <h2>Max runtime</h2>
-    <button type="button" class="section-toggle" id="runtime-toggle" aria-expanded="false" aria-controls="runtime-body" title="Expand Max runtime">▼</button>
+    <h2>Max dry run time</h2>
+    <button type="button" class="section-toggle" id="runtime-toggle" aria-expanded="false" aria-controls="runtime-body" title="Expand Max dry run time">▼</button>
   </div>
   <div id="runtime-body" class="collapsible-body is-collapsed">
-    <p class="meta">Pumps turn off automatically after continuous runtime. Switch override beats device override beats system default (3 hours).</p>
+    <p class="meta">While it is not raining, pumps turn off after continuous dry runtime. There is no runtime limit during rain. Switch override beats device override beats system default (3 hours).</p>
     <div class="runtime-form">
       <label>System default (hours)
         <input type="number" id="runtime-system-hours" min="0.1" max="24" step="0.25"
                value="{{ (runtime_settings.system_max_runtime_minutes / 60) | round(2) }}">
+      </label>
+      <label>Post-rain drain (minutes)
+        <input type="number" id="runtime-drain-minutes" min="5" max="1440" step="1"
+               value="{{ runtime_settings.post_rain_drain_minutes }}">
       </label>
       <button type="button" class="primary" id="runtime-save">Save</button>
     </div>
@@ -1033,7 +1118,7 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
     <button type="button" class="section-toggle" id="history-toggle" aria-expanded="true" aria-controls="history-body" title="Collapse History">▲</button>
   </div>
   <div id="history-body" class="collapsible-body">
-  <p class="meta">Scroll the timeline horizontally — <strong>Now</strong> is on the right. Last 7 days shown. Use +/− to zoom and the scrollbar to pan.</p>
+  <p class="meta">Scroll the timeline horizontally — <strong>Now</strong> is on the right. The <strong>Date</strong> row labels each calendar day; light dashed lines mark time divisions; <strong>dark dashed lines mark midnight</strong> (day boundaries). Last 7 days shown. Use +/− to zoom and the scrollbar to pan.</p>
   <div id="history-timeline-root" class="history-timeline-root">
     <div class="tl-loading">Loading timeline…</div>
   </div>
@@ -1391,7 +1476,7 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
   const saveBtn = document.getElementById('runtime-save');
 
   if (window.__pumpdInitAdminSection) {
-    window.__pumpdInitAdminSection('runtime', toggle, body, 'Max runtime', false);
+    window.__pumpdInitAdminSection('runtime', toggle, body, 'Max dry run time', false);
   }
 
   function parseHoursInput(input) {
@@ -1405,8 +1490,13 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
   if (saveBtn) {
     saveBtn.onclick = async function() {
       const systemHours = parseFloat(document.getElementById('runtime-system-hours').value);
+      const drainMinutes = parseInt(document.getElementById('runtime-drain-minutes').value, 10);
       if (!Number.isFinite(systemHours) || systemHours <= 0) {
         statusEl.textContent = 'Enter a valid system default in hours';
+        return;
+      }
+      if (!Number.isFinite(drainMinutes) || drainMinutes < 5) {
+        statusEl.textContent = 'Enter post-rain drain duration (5–1440 minutes)';
         return;
       }
       const devices = {};
@@ -1423,6 +1513,7 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           system_max_runtime_minutes: Math.round(systemHours * 60),
+          post_rain_drain_minutes: drainMinutes,
           devices: devices,
           pumps: pumps,
         }),

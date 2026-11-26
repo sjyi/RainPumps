@@ -13,6 +13,8 @@ weather:
   poll_minutes: 10
   current_poll_minutes: 10
   providers: [accuweather, open_meteo, nws]
+  # Must match a configured provider (needs ACCUWEATHER_API_KEY for accuweather).
+  # If unset or unavailable, pumpd uses the first provider in the list (e.g. open_meteo).
   display_provider: accuweather
 
 rules:
@@ -20,7 +22,7 @@ rules:
   precip_probability_threshold: 70
   precip_amount_threshold_mm: 2.0
   lookahead_hours: 2
-  post_rain_drain_minutes: 30
+  post_rain_drain_minutes: 60
   sensor_dry_minutes: 10
   manual_revert_minutes: 5
   duty_cycle:

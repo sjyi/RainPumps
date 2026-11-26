@@ -413,8 +413,7 @@ class PumpService:
         self._ensure_pump_rows()
         self._restore_manual_revert_schedules()
         await self.reconcile_devices()
-        await self.poll_current_conditions()
-        await self.poll_forecasts()
+        await self.poll_weather()
 
     async def shutdown(self) -> None:
         for pump_cfg in self.config.pumps:
@@ -680,16 +679,55 @@ class PumpService:
                             )
                             session.commit()
 
-    async def poll_current_conditions(self) -> None:
+    def _current_conditions_provider_name(self) -> str | None:
+        available = set(self.weather_providers.keys())
+        name = self.config.weather.resolved_current_provider(available)
+        provider = self.weather_providers.get(name)
+        if provider is None:
+            return None
+        if getattr(provider, "fetch_current", None) is None:
+            for fallback in ("open_meteo", "accuweather"):
+                if fallback in self.weather_providers and getattr(
+                    self.weather_providers[fallback], "fetch_current", None
+                ):
+                    return fallback
+            return None
+        return name
+
+    def _store_current_conditions(
+        self,
+        session: Session,
+        *,
+        provider_name: str,
+        current: CurrentConditions,
+        now: datetime,
+    ) -> None:
+        row = session.get(WeatherCurrentRow, 1)
+        if not row:
+            row = WeatherCurrentRow(id=1)
+            session.add(row)
+        row.temp_c = current.temp_c
+        row.humidity_pct = current.humidity_pct
+        row.weather_code = current.weather_code
+        row.precipitation_mm = current.precipitation_mm
+        row.rain_mm = current.rain_mm
+        row.is_day = current.is_day
+        row.fetched_at = current.fetched_at or now
+        row.provider = current.provider or provider_name
+        row.has_precipitation = current.has_precipitation
+        row.weather_text = current.weather_text
+
+    async def poll_current_conditions(self, *, run_eval: bool = True) -> None:
         if self.rain_simulation.active:
             logger.debug("skipping poll_current_conditions during rain simulation")
             return
 
-        provider_name = self.config.weather.display_provider
-        provider = self.weather_providers.get(provider_name)
-        if provider is None:
+        provider_name = self._current_conditions_provider_name()
+        if provider_name is None:
+            logger.warning("no weather provider available for current conditions")
             return
 
+        provider = self.weather_providers[provider_name]
         fetch_current = getattr(provider, "fetch_current", None)
         if fetch_current is None:
             return
@@ -701,20 +739,9 @@ class PumpService:
             current = await fetch_current(lat, lon)
             with self.session_factory() as session:
                 self._update_provider_health(session, provider_name, ok=True)
-                row = session.get(WeatherCurrentRow, 1)
-                if not row:
-                    row = WeatherCurrentRow(id=1)
-                    session.add(row)
-                row.temp_c = current.temp_c
-                row.humidity_pct = current.humidity_pct
-                row.weather_code = current.weather_code
-                row.precipitation_mm = current.precipitation_mm
-                row.rain_mm = current.rain_mm
-                row.is_day = current.is_day
-                row.fetched_at = current.fetched_at or now
-                row.provider = current.provider or provider_name
-                row.has_precipitation = current.has_precipitation
-                row.weather_text = current.weather_text
+                self._store_current_conditions(
+                    session, provider_name=provider_name, current=current, now=now
+                )
                 session.commit()
         except Exception as exc:
             logger.exception("current conditions fetch failed for %s", provider_name)
@@ -723,9 +750,18 @@ class PumpService:
                 session.commit()
             return
 
+        if run_eval:
+            await self.run_evaluation()
+
+    async def poll_weather(self) -> None:
+        """Fetch current conditions and forecasts together, then evaluate once."""
+        if self.rain_simulation.active:
+            return
+        await self.poll_current_conditions(run_eval=False)
+        await self.poll_forecasts(run_eval=False)
         await self.run_evaluation()
 
-    async def poll_forecasts(self) -> None:
+    async def poll_forecasts(self, *, run_eval: bool = True) -> None:
         if self.rain_simulation.active:
             logger.debug("skipping poll_forecasts during rain simulation")
             return
@@ -775,7 +811,8 @@ class PumpService:
 
         if all_forecasts:
             logger.info("stored forecasts from %d providers", len(all_forecasts))
-            await self.run_evaluation()
+            if run_eval:
+                await self.run_evaluation()
 
         await self._poll_display_daily(lat, lon)
 
@@ -783,7 +820,7 @@ class PumpService:
         """Fetch 7-day outlook from Open-Meteo (display only)."""
         provider = OpenMeteoProvider()
         try:
-            _current, daily = await provider.fetch_display(
+            current, daily = await provider.fetch_display(
                 lat, lon, timezone=self.config.timezone
             )
         except Exception:
@@ -792,6 +829,26 @@ class PumpService:
 
         now = datetime.now(UTC)
         with self.session_factory() as session:
+            # 7-day outlook is Open-Meteo only; do not overwrite AccuWeather (or other) live current.
+            if current is not None and self._current_conditions_provider_name() == "open_meteo":
+                has_precip = current.precipitation_mm > 0 or current.rain_mm > 0
+                display_current = CurrentConditions(
+                    temp_c=current.temp_c,
+                    humidity_pct=current.humidity_pct,
+                    weather_code=current.weather_code,
+                    precipitation_mm=current.precipitation_mm,
+                    rain_mm=current.rain_mm if has_precip else 0.0,
+                    is_day=current.is_day,
+                    fetched_at=now,
+                    has_precipitation=has_precip,
+                    provider="open_meteo",
+                )
+                self._store_current_conditions(
+                    session,
+                    provider_name="open_meteo",
+                    current=display_current,
+                    now=now,
+                )
             session.execute(delete(WeatherDailyRow))
             for day in daily:
                 session.add(
@@ -823,8 +880,7 @@ class PumpService:
         )
         self.config.location = loc
         save_location(self.config_path, loc)
-        await self.poll_current_conditions()
-        await self.poll_forecasts()
+        await self.poll_weather()
         return loc
 
     def update_display_units(self, units: str) -> str:
@@ -939,9 +995,10 @@ class PumpService:
         system_max_runtime_minutes: int,
         device_overrides: dict[str, int | None],
         pump_overrides: dict[str, int | None],
+        post_rain_drain_minutes: int | None = None,
     ) -> dict[str, Any]:
         if system_max_runtime_minutes < 5 or system_max_runtime_minutes > 24 * 60:
-            raise ValueError("system max runtime must be between 5 and 1440 minutes")
+            raise ValueError("system max dry run time must be between 5 and 1440 minutes")
 
         safety = self.config.safety.model_copy(
             update={"max_continuous_runtime_minutes": system_max_runtime_minutes}
@@ -955,7 +1012,7 @@ class PumpService:
                 continue
             backend, device_id = key.split(":", 1)
             if minutes < 5 or minutes > 24 * 60:
-                raise ValueError(f"device max runtime for {key} must be between 5 and 1440 minutes")
+                raise ValueError(f"device max dry run time for {key} must be between 5 and 1440 minutes")
             device_runtime.append(
                 DeviceRuntimeOverride(
                     device_backend=backend,
@@ -971,15 +1028,23 @@ class PumpService:
             else:
                 if minutes < 5 or minutes > 24 * 60:
                     raise ValueError(
-                        f"switch max runtime for {name} must be between 5 and 1440 minutes"
+                        f"switch max dry run time for {name} must be between 5 and 1440 minutes"
                     )
                 pump_runtime[name] = minutes
+
+        drain_minutes = post_rain_drain_minutes
+        if drain_minutes is not None:
+            if drain_minutes < 5 or drain_minutes > 24 * 60:
+                raise ValueError(
+                    "post-rain drain duration must be between 5 and 1440 minutes"
+                )
 
         save_runtime_settings(
             self.config_path,
             safety=safety,
             device_runtime=device_runtime,
             pump_runtime=pump_runtime,
+            post_rain_drain_minutes=drain_minutes,
         )
         self._reload_config()
         groups = group_pump_cards(pump_cards_from_config(self.config), config=self.config)
@@ -2918,9 +2983,15 @@ class PumpService:
             for r in rows
         ]
 
+    def _current_conditions_max_age(self) -> timedelta:
+        return timedelta(minutes=max(5, self.config.weather.current_poll_minutes * 3))
+
     def _load_current_conditions(self, session: Session) -> CurrentConditions | None:
         row = session.get(WeatherCurrentRow, 1)
         if not row:
+            return None
+        fetched_at = _as_utc(row.fetched_at)
+        if datetime.now(UTC) - fetched_at > self._current_conditions_max_age():
             return None
         return CurrentConditions(
             temp_c=row.temp_c,
@@ -2934,6 +3005,43 @@ class PumpService:
             has_precipitation=bool(row.has_precipitation),
             provider=row.provider or "",
         )
+
+    def _forecast_12h_local_view(
+        self,
+        forecast: list[HourlyForecast],
+        current: CurrentConditions | None,
+        tz: ZoneInfo,
+        *,
+        now: datetime,
+    ) -> list[dict[str, Any]]:
+        """Build hourly forecast bars; current hour reflects live observation when fresh."""
+        now_utc = _as_utc(now)
+        rows: list[dict[str, Any]] = []
+        for f in forecast:
+            hour_utc = _as_utc(f.hour_ts)
+            hour_end = hour_utc + timedelta(hours=1)
+            is_now = hour_utc <= now_utc < hour_end
+            pop_pct = f.pop_pct
+            rain_mm = f.rain_mm
+            label = hour_utc.astimezone(tz).strftime("%H:%M")
+            if is_now and current is not None:
+                if current.has_precipitation:
+                    pop_pct = 100.0
+                    rain_mm = max(rain_mm, current.rain_mm, current.precipitation_mm)
+                else:
+                    pop_pct = 0.0
+                    rain_mm = 0.0
+                label = f"{label} now"
+            rows.append(
+                {
+                    "hour": label,
+                    "pop_pct": pop_pct,
+                    "rain_mm": rain_mm,
+                    "is_current_hour": is_now,
+                    "uses_observation": is_now and current is not None,
+                }
+            )
+        return rows
 
     def get_status(self) -> dict[str, Any]:
         with self.session_factory() as session:
@@ -2968,14 +3076,9 @@ class PumpService:
                 "label": location_label,
                 "timezone": self.config.timezone,
             },
-            "forecast_12h_local": [
-                {
-                    "hour": f.hour_ts.astimezone(tz).strftime("%H:%M"),
-                    "pop_pct": f.pop_pct,
-                    "rain_mm": f.rain_mm,
-                }
-                for f in forecast
-            ],
+            "forecast_12h_local": self._forecast_12h_local_view(
+                forecast, current, tz, now=datetime.now(UTC)
+            ),
             "forecast_7d_local": [
                 {
                     "date": d.day.isoformat(),

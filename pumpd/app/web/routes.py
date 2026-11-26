@@ -65,6 +65,7 @@ class DisplayRequest(BaseModel):
 
 class RuntimeSettingsRequest(BaseModel):
     system_max_runtime_minutes: int
+    post_rain_drain_minutes: int | None = None
     devices: dict[str, int | None] = {}
     pumps: dict[str, int | None] = {}
 
@@ -627,10 +628,12 @@ def create_router(config: AppConfig, service: PumpService, scheduler: Any) -> AP
                 system_max_runtime_minutes=body.system_max_runtime_minutes,
                 device_overrides=body.devices,
                 pump_overrides=body.pumps,
+                post_rain_drain_minutes=body.post_rain_drain_minutes,
             )
             config.safety = service.config.safety
             config.device_runtime = service.config.device_runtime
             config.pumps = service.config.pumps
+            config.rules = service.config.rules
             return result
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
