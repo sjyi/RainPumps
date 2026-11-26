@@ -15,12 +15,18 @@ logger = logging.getLogger(__name__)
 def create_scheduler(config: AppConfig, service: PumpService) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler()
 
-    weather_minutes = min(config.weather.poll_minutes, config.weather.current_poll_minutes)
     scheduler.add_job(
-        service.poll_weather,
+        service.poll_forecasts,
         "interval",
-        minutes=weather_minutes,
-        id="poll_weather",
+        minutes=config.weather.poll_minutes,
+        id="poll_forecasts",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        service.poll_current_conditions,
+        "interval",
+        minutes=config.weather.current_poll_minutes,
+        id="poll_current_conditions",
         replace_existing=True,
     )
     scheduler.add_job(

@@ -31,7 +31,7 @@ class WeatherConfig(BaseModel):
             raise ValueError("weather.current_poll_minutes must be at least 5")
         return self
 
-    def resolved_current_provider(self, available: set[str]) -> str:
+    def resolved_current_provider(self, available: set[str]) -> str | None:
         """Provider used for live conditions and rain observation."""
         preferred = self.display_provider
         if preferred in self.providers and preferred in available:
@@ -41,7 +41,7 @@ class WeatherConfig(BaseModel):
                 return name
         if "open_meteo" in available:
             return "open_meteo"
-        return preferred
+        return None
 
 
 class DutyCycleConfig(BaseModel):

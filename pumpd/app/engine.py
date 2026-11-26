@@ -408,30 +408,32 @@ def evaluate(
             reason = trip_reason
             new_phase = "idle"
             notify = True
-            if "max dry run" in trip_reason:
+            if p.mode in ("manual_on", "manual_off"):
                 p = _clear_manual(p)
+            if "max dry run" in trip_reason:
                 p = replace(
                     p,
                     safety_tripped=True,
                     cooldown_until=now + timedelta(minutes=min_cooldown_minutes),
                 )
-        elif rain_active or p.mode == "auto":
-            p, want_on, reason, new_phase = _evaluate_auto_program(
-                p,
-                now=now,
-                rain=rain,
-                rules=rules,
-                preempt=preempt,
-                preempt_reason=preempt_reason,
-                is_raining_now=is_raining_now,
-                mqtt_authoritative=mqtt_authoritative,
-            )
-        elif p.mode == "manual_on":
-            want_on = True
-            reason = "manual_on override"
-        elif p.mode == "manual_off":
-            want_on = False
-            reason = "manual_off override"
+        else:
+            if rain_active or p.mode == "auto":
+                p, want_on, reason, new_phase = _evaluate_auto_program(
+                    p,
+                    now=now,
+                    rain=rain,
+                    rules=rules,
+                    preempt=preempt,
+                    preempt_reason=preempt_reason,
+                    is_raining_now=is_raining_now,
+                    mqtt_authoritative=mqtt_authoritative,
+                )
+            elif p.mode == "manual_on":
+                want_on = True
+                reason = "manual_on override"
+            elif p.mode == "manual_off":
+                want_on = False
+                reason = "manual_off override"
 
         if new_phase:
             p = replace(p, phase=new_phase)

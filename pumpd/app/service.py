@@ -682,6 +682,13 @@ class PumpService:
     def _current_conditions_provider_name(self) -> str | None:
         available = set(self.weather_providers.keys())
         name = self.config.weather.resolved_current_provider(available)
+        if name is None:
+            for fallback in ("open_meteo", "accuweather"):
+                if fallback in self.weather_providers and getattr(
+                    self.weather_providers[fallback], "fetch_current", None
+                ):
+                    return fallback
+            return None
         provider = self.weather_providers.get(name)
         if provider is None:
             return None

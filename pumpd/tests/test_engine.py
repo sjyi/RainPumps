@@ -330,6 +330,35 @@ def test_stale_forecast_overrides_manual_on_without_approval() -> None:
         max_runtime_by_pump={"north_pump": 60},
     )
     assert any(c.action == "turn_off" for c in result.commands)
+    assert result.pumps[0].mode == "auto"
+
+
+def test_safety_trip_clears_manual_and_does_not_restore_manual_on_after_clear() -> None:
+    """After a watchdog trip, manual mode must not immediately turn the pump back on."""
+    rain = RainState(False, 0, 0.7, "forecast", NOW)
+    pump = _pump(mode="manual_on", device_on=True, safety_override_approved=False)
+    tripped = evaluate(
+        now=NOW,
+        rain=rain,
+        forecast_window=[],
+        pumps=[pump],
+        rules=_rules(),
+        safety=SafetyFlags(engine_watchdog=True),
+        max_runtime_by_pump={"north_pump": 60},
+    )
+    assert any(c.action == "turn_off" for c in tripped.commands)
+    assert tripped.pumps[0].mode == "auto"
+    after = evaluate(
+        now=NOW,
+        rain=rain,
+        forecast_window=[],
+        pumps=[tripped.pumps[0]],
+        rules=_rules(),
+        safety=SafetyFlags(),
+        max_runtime_by_pump={"north_pump": 60},
+    )
+    assert not any(c.action == "turn_on" for c in after.commands)
+    assert after.pumps[0].mode == "auto"
 
 
 def test_manual_on_with_safety_override_bypasses_stale_forecast() -> None:
