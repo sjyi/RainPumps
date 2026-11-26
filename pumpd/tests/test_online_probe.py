@@ -42,6 +42,37 @@ def _mock_device(state: DeviceState) -> MagicMock:
 
 
 @pytest.mark.asyncio
+async def test_probe_use_cache_only_never_hits_network(service: PumpService) -> None:
+    for name in ("pump_a", "pump_b", "pump_c"):
+        service.devices[name] = MagicMock()
+        service.devices[name].has_control_path.return_value = True
+        service.devices[name].probe_connectivity = AsyncMock(
+            return_value={"status": "online", "detail": "mock:on"}
+        )
+
+    import time as time_mod
+
+    stale_map = {
+        "pump_a": {"status": "offline", "detail": "timeout"},
+    }
+    service._online_probe_cache = stale_map
+    service._online_probe_cache_at = time_mod.monotonic() - 120.0
+
+    result = await service.probe_pumps_online(use_cache_only=True)
+
+    assert result == stale_map
+    assert service.devices["pump_a"].probe_connectivity.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_probe_use_cache_only_unknown_when_no_cache(service: PumpService) -> None:
+    service._online_probe_cache = None
+    result = await service.probe_pumps_online(use_cache_only=True)
+    assert result["pump_a"]["status"] == "unknown"
+    assert result["pump_b"]["status"] == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_probe_partial_updates_only_requested_names(service: PumpService) -> None:
     async def fake_probe(**kwargs: object) -> dict[str, str]:
         return {"status": "online", "detail": "mock:on"}

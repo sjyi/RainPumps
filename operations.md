@@ -551,6 +551,19 @@ The toolbar at the top of **User** (and Admin pump panels) provides fleet-wide a
 | **Auto** | `POST /api/auto/start` | Returns every enabled pump from `manual_on` / `manual_off` to `auto`; clears manual revert timers; runs evaluation |
 | **Drain** | `POST /api/drain/start` | Starts **post-rain drain** on all eligible auto pumps: sets phase to `post_rain_drain`, turns ON pumps that are off, runs evaluation |
 
+### Device online probe cache (not weather)
+
+The dashboard can show **online/offline** badges and live switch ON/OFF by **probing** Meross/Tuya/SmartThings. That is independent of **weather** and rain control:
+
+| Mechanism | What it caches | Affects pump automation? |
+|-----------|----------------|---------------------------|
+| **Online probe cache** (~60s, in-memory) | Last device reachability and switch read | No — only UI badges and optional DB sync of `device_on` in auto mode |
+| **Weather polls** (scheduler) | Forecast + current conditions in SQLite | Yes — drives `is_raining_now`, phases, and pump ON/OFF via the rules engine |
+
+**Automatic page refresh** (`refresh_cloud=False`) uses **cache-only** probes: it shows the last probe result without new cloud/LAN calls. Stale cache (older than 60s) is still shown until you run **Check device connections** or open a view with `refresh_cloud=True`, which performs a live probe.
+
+Weather freshness is unaffected by probe caching. It follows `weather.poll_minutes`, `weather.current_poll_minutes`, and configured providers (see §1 and §8).
+
 **Drain** skips pumps that are disabled, in manual mode, or missing state. It does not override manual ON/OFF. Duration is `rules.post_rain_drain_minutes` (default 30). Manual drain is exempt from the stale-forecast watchdog while draining.
 
 **Auto** (global) differs from per-pump **Auto**: it only affects pumps currently in manual mode; pumps already in auto are unchanged.

@@ -104,6 +104,15 @@ Open **[system-regression-results.md](./system-regression-results.md)** after a 
 | [system-regression-results.md](./system-regression-results.md) | Last run: pass/fail, timestamp, summary |
 | [system-regression-last-run.log](./system-regression-last-run.log) | Full pytest output (gitignored) |
 | [pump-control-state-transitions.md](./pump-control-state-transitions.md) | State machine reference |
+| [../architecture.md](../architecture.md) | System design, including **weather vs device probe caching** |
+| [../operations.md](../operations.md) | Dashboard ops, **Check device connections** vs background refresh |
+
+### Device probe cache (`use_cache_only`)
+
+Not weather. Regression coverage:
+
+- `pumpd/tests/test_online_probe.py` — stale cache + `use_cache_only=True` does not call `probe_connectivity`
+- `pumpd/tests/test_meross_ui_cache.py` — `get_pump_cards(refresh_cloud=False)` uses `use_cache_only=True`
 
 ---
 

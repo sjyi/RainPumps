@@ -73,7 +73,7 @@ async def test_get_pump_cards_without_refresh_uses_cache_only(service: PumpServi
     await service.get_pump_cards(refresh_cloud=False)
 
     service.refresh_meross_ui_state.assert_not_awaited()
-    service.probe_pumps_online.assert_awaited_once_with(use_cache_only=False)
+    service.probe_pumps_online.assert_awaited_once_with(use_cache_only=True)
 
 
 @pytest.mark.asyncio

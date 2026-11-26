@@ -1428,22 +1428,23 @@ class PumpService:
         names: list[str] | None = None,
         use_cache_only: bool = False,
     ) -> dict[str, dict[str, str]]:
-        """Probe configured pumps by reading live switch state."""
+        """Probe configured pumps by reading live switch state.
+
+        When ``use_cache_only`` is True, return the in-memory probe cache (even if
+        older than TTL) or unknown placeholders — never contact devices. This is
+        separate from weather forecast/current polling (see operations.md).
+        """
         now = time.monotonic()
         ttl = self._online_probe_cache_ttl if cache_ttl is None else cache_ttl
         all_names = [p.name for p in self.config.pumps]
 
         if use_cache_only:
-            if (
-                self._online_probe_cache is not None
-                and now - self._online_probe_cache_at < ttl
-            ):
+            if self._online_probe_cache is not None:
                 return self._online_probe_cache
-            if self._online_probe_cache is None:
-                return {
-                    name: {"status": "unknown", "detail": "not probed yet"}
-                    for name in all_names
-                }
+            return {
+                name: {"status": "unknown", "detail": "not probed yet"}
+                for name in all_names
+            }
 
         if names is None:
             if (
@@ -1760,7 +1761,7 @@ class PumpService:
         with self.session_factory() as session:
             rows = session.scalars(select(PumpStateRow)).all()
             state_by_name = {row.name: row for row in rows}
-        online_map = await self.probe_pumps_online(use_cache_only=False)
+        online_map = await self.probe_pumps_online(use_cache_only=not refresh_cloud)
         hw_map = {h["component_id"]: h for h in self.hardware.status_summary()}
         device_labels = device_labels_map(self.config)
         cards: list[dict[str, Any]] = []

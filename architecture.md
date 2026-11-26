@@ -84,6 +84,17 @@ When providers disagree, the rules engine uses the **more conservative** reading
 
 During internet outages, the engine continues evaluating using the **most recent cached forecast** plus MQTT/manual inputs. Cached data older than `watchdog_stale_forecast_hours` triggers the stale-forecast watchdog (see Safety).
 
+### Caching: weather vs device online probes
+
+Two unrelated cache layers must not be conflated:
+
+| Layer | Storage | TTL / refresh | Drives automation? |
+|-------|---------|---------------|-------------------|
+| **Weather** | SQLite (`forecasts`, current conditions) | `weather.poll_minutes`, `weather.current_poll_minutes` (scheduler) | **Yes** — rain signal, phases, pump commands |
+| **Device online probe** | In-memory `_online_probe_cache` in `PumpService` | ~60s for live probes; **no expiry** when `use_cache_only=True` | **No** — dashboard badges, optional `device_on` sync in auto mode |
+
+Background HTMX refresh (`refresh_cloud=False`) calls `probe_pumps_online(use_cache_only=True)`: it never contacts cloud/LAN, and returns the last probe map or `unknown` if nothing was probed yet. **Check device connections** and explicit refresh use live probes. Operational detail: [operations.md §12](operations.md#user-dashboard-controls).
+
 ### Rules Engine
 
 Runs on a schedule (default every 10 min) and on manual-override events. Core logic is implemented as **pure functions** with explicit inputs and outputs (see §6).
