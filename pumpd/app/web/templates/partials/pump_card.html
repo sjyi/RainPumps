@@ -181,6 +181,10 @@
       {% elif p.mode == 'auto' %}
       <span class="badge idle">Auto</span>
       {% endif %}
+      <span class="pump-remaining"
+            title="{% if p.mode == 'auto' %}Automatic control{% elif p.manual_revert_kind == 'until_auto' %}Manual until next automatic control{% else %}Remaining manual time{% endif %}">
+        {{ p.remaining_label or ('Auto' if p.mode == 'auto' else '—') }}
+      </span>
     </div>
   </div>
   {% include "partials/manual_control.html" %}
@@ -214,6 +218,9 @@
       {% else %}
       <span class="badge idle">Standby</span>
       {% endif %}
+      <span class="pump-remaining pump-remaining-detail">
+        Remaining: {{ p.remaining_label or ('Auto' if p.mode == 'auto' else '—') }}
+      </span>
     </p>
     <p class="meta">
       {% if nested %}

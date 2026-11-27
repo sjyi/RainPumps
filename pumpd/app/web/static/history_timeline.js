@@ -534,7 +534,23 @@
       </div>`;
   }
 
-  function renderRecentEvents(markers, timeZone, timezoneLabel) {
+  const RECENT_EVENTS_EXPANDED_KEY = "pumpdHistoryRecentEventsExpanded";
+
+  function loadRecentEventsExpanded() {
+    try {
+      return sessionStorage.getItem(RECENT_EVENTS_EXPANDED_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function saveRecentEventsExpanded(expanded) {
+    try {
+      sessionStorage.setItem(RECENT_EVENTS_EXPANDED_KEY, expanded ? "1" : "0");
+    } catch (_) {}
+  }
+
+  function renderRecentEvents(markers, timeZone, timezoneLabel, expanded) {
     const recent = [...(markers || [])].sort((a, b) => parseMs(b.ts) - parseMs(a.ts)).slice(0, 24);
     if (!recent.length) return "";
     const items = recent
@@ -547,7 +563,21 @@
       })
       .join("");
     const tzNote = timezoneLabel ? ` (${escapeAttr(timezoneLabel)})` : "";
-    return `<div class="tl-recent-events"><span class="tl-recent-label">Recent on chart${tzNote} — click to jump:</span><ul class="tl-recent-list">${items}</ul></div>`;
+    const isOpen = !!expanded;
+    return `
+      <div class="tl-recent-events-card">
+        <div class="tl-recent-events-header">
+          <h3 class="tl-recent-events-title">Recent events</h3>
+          <button type="button" class="section-toggle tl-recent-events-toggle" id="tl-recent-events-toggle"
+                  aria-expanded="${isOpen ? "true" : "false"}"
+                  aria-controls="tl-recent-events-body"
+                  title="${isOpen ? "Collapse Recent events" : "Expand Recent events"}">${isOpen ? "▲" : "▼"}</button>
+        </div>
+        <div id="tl-recent-events-body" class="tl-recent-events-body${isOpen ? "" : " is-collapsed"}">
+          <span class="tl-recent-label">Recent on chart${tzNote} — click to jump:</span>
+          <ul class="tl-recent-list">${items}</ul>
+        </div>
+      </div>`;
   }
 
   function renderTimeline(data, expanded, zoom, viewportHours) {
@@ -685,7 +715,7 @@
         <span><i class="tl-marker tl-marker-off tl-legend-marker"></i> turn off</span>
         <span><i class="tl-marker tl-marker-on failed tl-legend-marker"></i> failed command</span>
       </div>
-      ${renderRecentEvents(data.markers, timeZone, data.timezone)}`;
+      ${renderRecentEvents(data.markers, timeZone, data.timezone, loadRecentEventsExpanded())}`;
   }
 
   function scrollToNow(scrollEl) {
@@ -782,6 +812,19 @@
       const zoomOutBtn = root.querySelector("#history-zoom-out");
       const view24Btn = root.querySelector("#history-view-24h");
       const view7dBtn = root.querySelector("#history-view-7d");
+
+      const recentToggle = root.querySelector("#tl-recent-events-toggle");
+      const recentBody = root.querySelector("#tl-recent-events-body");
+      if (recentToggle && recentBody) {
+        recentToggle.onclick = () => {
+          const nextOpen = recentBody.classList.contains("is-collapsed");
+          recentBody.classList.toggle("is-collapsed", !nextOpen);
+          recentToggle.textContent = nextOpen ? "▲" : "▼";
+          recentToggle.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+          recentToggle.title = nextOpen ? "Collapse Recent events" : "Expand Recent events";
+          saveRecentEventsExpanded(nextOpen);
+        };
+      }
 
       root.querySelectorAll(".tl-event-jump").forEach((btn) => {
         btn.onclick = () => {

@@ -63,6 +63,23 @@
   .section-toggle:hover { background: #f9fafb; }
   .collapsible-body { margin-top: 0.75rem; }
   .collapsible-body.is-collapsed { display: none; }
+  #configuration-section > .section-header h2 { font-size: 1.15rem; }
+  /* Must beat #configuration-body display:flex so collapse works */
+  #configuration-body:not(.is-collapsed) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  #configuration-body.collapsible-body.is-collapsed {
+    display: none;
+  }
+  #configuration-body > .card {
+    margin-bottom: 0;
+    box-shadow: none;
+    border: 1px solid #e5e7eb;
+    background: #fafafa;
+  }
+  #configuration-body > .card > .section-header h2 { font-size: 1rem; }
   .history-timeline-root { min-height: 120px; }
   .tl-loading, .tl-error { font-size: 0.875rem; color: #6b7280; padding: 0.5rem 0; }
   .tl-error { color: #991b1b; }
@@ -621,15 +638,41 @@
   }
   .pump-config-id { margin: 0.25rem 0 0.5rem; }
   .grid > .pump-device-group-admin { grid-column: 1 / -1; }
-  .tl-recent-events {
-    margin-top: 0.5rem;
+  .tl-recent-events-card {
+    margin-top: 0.75rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #fafafa;
     font-size: 0.72rem;
+  }
+  .tl-recent-events-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .tl-recent-events-title {
+    margin: 0;
+    flex: 1;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #111827;
+  }
+  .tl-recent-events-body {
+    margin-top: 0.55rem;
+  }
+  .tl-recent-events-body.is-collapsed {
+    display: none;
   }
   .tl-recent-label {
     display: block;
     color: #6b7280;
     font-weight: 500;
     margin-bottom: 0.35rem;
+  }
+  #recent-events-body.collapsible-body.is-collapsed {
+    display: none;
   }
   .tl-recent-list {
     list-style: none;
@@ -809,6 +852,13 @@ document.body.dataset.controlMode = '{{ control_mode }}';
 document.body.dataset.commandTimeoutMs = '{{ (config.api.device_command_timeout_seconds * 1000) | int }}';
 document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeout_seconds + config.devices.command_verify_delay_seconds) * 1000) | int }}';
 </script>
+<div class="card" id="configuration-section">
+  <div class="section-header">
+    <h2>Configuration</h2>
+    <button type="button" class="section-toggle" id="configuration-toggle" aria-expanded="false" aria-controls="configuration-body" title="Expand Configuration">▼</button>
+  </div>
+  <div id="configuration-body" class="collapsible-body is-collapsed">
+    <p class="meta">Display, notifications, runtime limits, devices, location, and auto-mode testing. Expand a section below to edit.</p>
 <div class="card" id="display-section">
   <div class="section-header">
     <h2>Display units</h2>
@@ -1111,6 +1161,8 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
   <div class="sim-status" id="sim-status">Set pumps to Auto, then start the simulation.</div>
   </div>
 </div>
+  </div><!-- #configuration-body -->
+</div><!-- #configuration-section -->
 
 <div class="card" id="history-section">
   <div class="section-header">
@@ -1143,31 +1195,36 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
     </table>
   </details>
   <p class="meta">API: <code>GET /api/history/timeline</code> · <code>GET /api/history/forecasts</code></p>
+
+  <div class="card" id="recent-events-section" style="margin-top:1rem;margin-bottom:0;box-shadow:none;border:1px solid #e5e7eb;background:#fafafa;">
+    <div class="section-header">
+      <h2>Recent events</h2>
+      <button type="button" class="section-toggle" id="recent-events-toggle" aria-expanded="false" aria-controls="recent-events-body" title="Expand Recent events">▼</button>
+    </div>
+    <div id="recent-events-body" class="collapsible-body is-collapsed">
+      <table>
+        <thead><tr><th>Time ({{ config.timezone }})</th><th>Pump</th><th>Type</th><th>Reason</th></tr></thead>
+        <tbody>
+          {% for e in events %}
+          <tr>
+            <td>{{ e.ts_local }}</td>
+            <td>{{ e.pump_name or '—' }}</td>
+            <td>{{ e.event_type }}</td>
+            <td>{{ e.reason }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4">No events recorded</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p class="meta">Times shown in local timezone (same as History chart). Full log: <code>GET /api/events</code> · Health: <code>GET /health</code></p>
+    </div>
+  </div>
   </div>
 </div>
 
 <div id="status-panel" hx-get="/partials/admin/status" hx-trigger="load, every 30s, refresh from:body" hx-swap="innerHTML">
   {% include "partials/admin_status.html" %}
-</div>
-
-<div class="card">
-  <h2>Recent events</h2>
-  <table>
-    <thead><tr><th>Time ({{ config.timezone }})</th><th>Pump</th><th>Type</th><th>Reason</th></tr></thead>
-    <tbody>
-      {% for e in events %}
-      <tr>
-        <td>{{ e.ts_local }}</td>
-        <td>{{ e.pump_name or '—' }}</td>
-        <td>{{ e.event_type }}</td>
-        <td>{{ e.reason }}</td>
-      </tr>
-      {% else %}
-      <tr><td colspan="4">No events recorded</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <p class="meta">Times shown in local timezone (same as History chart). Full log: <code>GET /api/events</code> · Health: <code>GET /health</code></p>
 </div>
 
 <script>
@@ -1286,7 +1343,7 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
     } catch (_) {}
   }
 
-  window.__pumpdInitAdminSection = function(sectionId, toggle, body, label, defaultExpanded) {
+  window.__pumpdInitAdminSection = function(sectionId, toggle, body, label, defaultExpanded, onExpand) {
     if (!toggle || !body) return;
 
     function setExpanded(expanded) {
@@ -1294,6 +1351,7 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
       toggle.textContent = expanded ? '▲' : '▼';
       toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       toggle.title = expanded ? 'Collapse ' + label : 'Expand ' + label;
+      if (expanded && typeof onExpand === 'function') onExpand();
     }
 
     setExpanded(loadAdminSectionExpanded(sectionId, defaultExpanded));
@@ -1304,6 +1362,29 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
       saveAdminSectionExpanded(sectionId, nextExpanded);
     });
   };
+})();
+</script>
+
+<script>
+(function() {
+  var toggle = document.getElementById('configuration-toggle');
+  var body = document.getElementById('configuration-body');
+  // Always start collapsed unless the user expands it this session.
+  // Clear a stale "expanded" flag from earlier sessions so default stays closed.
+  try {
+    var saved = JSON.parse(sessionStorage.getItem('pumpdAdminSections') || '{}');
+    if (saved.configuration) {
+      saved.configuration = false;
+      sessionStorage.setItem('pumpdAdminSections', JSON.stringify(saved));
+    }
+  } catch (_) {}
+  if (window.__pumpdInitAdminSection) {
+    window.__pumpdInitAdminSection('configuration', toggle, body, 'Configuration', false, function() {
+      if (window.__pumpdLocationMap) {
+        setTimeout(function() { window.__pumpdLocationMap.invalidateSize(); }, 0);
+      }
+    });
+  }
 })();
 </script>
 
@@ -1973,6 +2054,27 @@ document.body.dataset.commandWaitHintMs = '{{ ((config.api.device_command_timeou
     toggle.addEventListener('click', function() {
       setExpanded(body.classList.contains('is-collapsed'));
     });
+  }
+})();
+</script>
+
+<script>
+(function() {
+  var eventsToggle = document.getElementById('recent-events-toggle');
+  var eventsBody = document.getElementById('recent-events-body');
+  // Default collapsed; clear a stale expanded flag from earlier sessions.
+  try {
+    var saved = JSON.parse(sessionStorage.getItem('pumpdAdminSections') || '{}');
+    if (saved['recent-events']) {
+      saved['recent-events'] = false;
+      sessionStorage.setItem('pumpdAdminSections', JSON.stringify(saved));
+    }
+  } catch (_) {}
+  try {
+    sessionStorage.setItem('pumpdHistoryRecentEventsExpanded', '0');
+  } catch (_) {}
+  if (window.__pumpdInitAdminSection) {
+    window.__pumpdInitAdminSection('recent-events', eventsToggle, eventsBody, 'Recent events', false);
   }
 })();
 </script>

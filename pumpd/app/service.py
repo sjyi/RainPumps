@@ -113,7 +113,7 @@ from app.safety import compute_safety_flags, set_engine_meta
 from app.signals.forecast_signal import ForecastSignal
 from app.signals.mqtt_signal import MqttRainSignal
 from app.switch_stagger import group_turn_on_commands, sort_commands_by_switch, sort_pumps_by_switch
-from app.time_format import format_local
+from app.time_format import format_local, format_remaining_hm, remaining_seconds_until
 from app.weather.accuweather import AccuWeatherProvider
 from app.weather.base import WeatherProvider
 from app.weather.display import CurrentConditions, DailyForecast
@@ -1803,6 +1803,17 @@ class PumpService:
             elif online_status in ("offline", "cloud_error"):
                 # Unreachable — don't show a stale ON from DB or old probe cache.
                 device_on = False
+            remaining_seconds: int | None = None
+            if mode == "auto":
+                remaining_label = "Auto"
+            elif mode in ("manual_on", "manual_off"):
+                if manual_ctx and manual_ctx.revert_kind == "until_auto":
+                    remaining_label = "Until auto"
+                else:
+                    remaining_seconds = remaining_seconds_until(manual_revert_at)
+                    remaining_label = format_remaining_hm(remaining_seconds)
+            else:
+                remaining_label = "—"
             cards.append(
                 {
                     "name": cfg.name,
@@ -1822,6 +1833,8 @@ class PumpService:
                     ),
                     "manual_revert_kind": manual_ctx.revert_kind if manual_ctx else None,
                     "manual_default_minutes": self.config.rules.manual_revert_minutes,
+                    "remaining_label": remaining_label,
+                    "remaining_seconds": remaining_seconds,
                     "online_status": online["status"],
                     "online_detail": online.get("detail", ""),
                     "hardware_status": hw["status"] if hw else None,

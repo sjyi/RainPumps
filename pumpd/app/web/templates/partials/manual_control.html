@@ -1,11 +1,12 @@
 <div class="manual-control-scope" data-pump-name="{{ p.name }}">
   {% if p.mode == 'manual_on' or p.mode == 'manual_off' %}
   <p class="meta manual-expires">
-    Manual
+    Manual remaining:
+    <strong>{{ p.remaining_label or '—' }}</strong>
     {% if p.manual_revert_kind == 'until_auto' %}
-    until next automatic control
-    {% else %}
-    until {{ p.manual_revert_at_local or '—' }}
+    (until next automatic control)
+    {% elif p.manual_revert_at_local %}
+    (until {{ p.manual_revert_at_local }})
     {% endif %}
   </p>
   {% endif %}
