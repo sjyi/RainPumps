@@ -94,7 +94,9 @@ class AccuWeatherProvider(WeatherProvider):
         self._location_key_cache[key] = location_key
         return location_key
 
-    async def fetch(self, latitude: float, longitude: float) -> list[HourlyForecast]:
+    async def fetch(
+        self, latitude: float, longitude: float, *, timezone: str = "UTC"
+    ) -> list[HourlyForecast]:
         location_key = await self.resolve_location_key(latitude, longitude)
         params = {
             "apikey": self.api_key,

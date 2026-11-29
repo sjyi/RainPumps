@@ -91,7 +91,36 @@ def _service(device: LaggingCloudDevice, *, delay: float = 0.01) -> PumpService:
     service.gmail_client = MagicMock(connected=False)
     service.notifier.send_admin_email = AsyncMock()
     service.notifier.send = AsyncMock()
+    service.meross_session = MagicMock()
+    service.meross_session.configured = False
+    service.meross_session.clear_togglex_cache = MagicMock()
+    service._online_probe_cache = {"p1": {"status": "online", "detail": "meross_cloud:off"}}
+    service._online_probe_cache_at = 0.0
     return service
+
+
+@pytest.mark.asyncio
+async def test_verified_command_refreshes_meross_probe_cache() -> None:
+    device = LaggingCloudDevice()
+
+    async def read_cloud_state() -> tuple[DeviceState, str | None]:
+        return (DeviceState.ON, "meross_cloud")
+
+    device.read_cloud_state = read_cloud_state  # type: ignore[method-assign]
+    service = _service(device)
+    service.meross_session.configured = True
+
+    result = await service._command_with_cloud_verify(
+        "p1",
+        turn_on=True,
+        reason="rain active",
+        event_type="turn_on",
+    )
+
+    assert result.success is True
+    service.meross_session.clear_togglex_cache.assert_called_once()
+    assert service._online_probe_cache is not None
+    assert service._online_probe_cache["p1"]["detail"] == "meross_cloud:on"
 
 
 @pytest.mark.asyncio

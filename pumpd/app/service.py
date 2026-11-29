@@ -84,6 +84,14 @@ from app.engine import (
 )
 from app.google_gmail import GoogleGmailClient, default_redirect_uri, default_token_path
 from app.hardware_health import CommandLockError, HardwareMonitor
+from app.event_log import (
+    OPERATIONAL_EVENT_TYPES,
+    PUMP_STATE_EVENT_TYPES,
+    WEATHER_EVENT_TYPES,
+    categorize_events,
+    event_category,
+    event_type_label,
+)
 from app.history_timeline import build_history_timeline
 from app.models import (
     EventRow,
@@ -116,9 +124,11 @@ from app.switch_stagger import group_turn_on_commands, sort_commands_by_switch, 
 from app.time_format import format_local, format_remaining_hm, remaining_seconds_until
 from app.weather.accuweather import AccuWeatherProvider
 from app.weather.base import WeatherProvider
-from app.weather.display import CurrentConditions, DailyForecast
+from app.weather.display import CurrentConditions, DailyForecast, weather_code_label
 from app.weather.nws import NwsProvider
 from app.weather.open_meteo import OpenMeteoProvider
+from app.weather.hour_grid import align_forecast_hours, forecast_hour_mismatch
+from app.weather.provider_poll import ProviderPollGate
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +219,7 @@ class PumpService:
         self._config_mtime: float = 0.0
         self._note_config_mtime()
         self._tuya_ip_cache: dict[str, str] = {}
+        self.provider_poll_gate = ProviderPollGate()
         self._build_devices()
 
     def _build_gmail_client(self) -> GoogleGmailClient:
@@ -435,6 +446,12 @@ class PumpService:
                         self._log_event(
                             pump_cfg.name,
                             "shutdown",
+                            "pump commanded off on shutdown",
+                            session=session,
+                        )
+                        self._log_event(
+                            pump_cfg.name,
+                            "turn_off",
                             "pump commanded off on shutdown",
                             session=session,
                         )
@@ -724,68 +741,176 @@ class PumpService:
         row.has_precipitation = current.has_precipitation
         row.weather_text = current.weather_text
 
+    def _snapshot_fetched_at(self, now: datetime) -> datetime:
+        now = _as_utc(now)
+        return now.replace(second=0, microsecond=0)
+
+    def _align_forecasts(self, forecasts: list[HourlyForecast]) -> list[HourlyForecast]:
+        return align_forecast_hours(forecasts, self.config.timezone)
+
+    def _providers_with_current(self) -> list[str]:
+        names: list[str] = []
+        for name in self.config.weather.providers:
+            provider = self.weather_providers.get(name)
+            if provider and getattr(provider, "fetch_current", None):
+                names.append(name)
+        return names
+
+    def _pick_current_for_display(
+        self, results: dict[str, CurrentConditions]
+    ) -> tuple[str, CurrentConditions] | None:
+        if not results:
+            return None
+        preferred = self.config.weather.display_provider
+        if preferred in results:
+            return preferred, results[preferred]
+        for name in self.config.weather.providers:
+            if name in results:
+                return name, results[name]
+        first = next(iter(results.items()))
+        return first[0], first[1]
+
+    async def _poll_provider_current(
+        self,
+        name: str,
+        lat: float,
+        lon: float,
+        now: datetime,
+    ) -> CurrentConditions | None:
+        provider = self.weather_providers.get(name)
+        if provider is None:
+            return None
+        fetch_current = getattr(provider, "fetch_current", None)
+        if fetch_current is None:
+            return None
+        if not self.provider_poll_gate.can_poll(name, now):
+            reason = self.provider_poll_gate.skip_reason(name, now)
+            if reason:
+                logger.debug("skip current conditions for %s (%s)", name, reason)
+            return None
+        self.provider_poll_gate.mark_polled(name, now)
+        try:
+            current = await fetch_current(lat, lon)
+        except Exception as exc:
+            logger.exception("current conditions fetch failed for %s", name)
+            with self.session_factory() as session:
+                self._update_provider_health(session, name, ok=False, error=str(exc))
+                session.commit()
+            self.provider_poll_gate.mark_failure(name, now)
+            self._log_provider_error(name, kind="current", exc=exc)
+            return None
+        with self.session_factory() as session:
+            self._update_provider_health(session, name, ok=True)
+            session.commit()
+        self.provider_poll_gate.mark_success(name, now)
+        return current
+
+    async def _poll_all_current(
+        self, lat: float, lon: float, now: datetime
+    ) -> dict[str, CurrentConditions]:
+        results: dict[str, CurrentConditions] = {}
+        for name in self._providers_with_current():
+            current = await self._poll_provider_current(name, lat, lon, now)
+            if current is not None:
+                results[name] = current
+        picked = self._pick_current_for_display(results)
+        if picked is None:
+            return results
+        provider_name, current = picked
+        snapshot_at = self._snapshot_fetched_at(now)
+        with self.session_factory() as session:
+            self._store_current_conditions(
+                session,
+                provider_name=provider_name,
+                current=current,
+                now=snapshot_at,
+            )
+            session.commit()
+        return results
+
     async def poll_current_conditions(self, *, run_eval: bool = True) -> None:
         if self.rain_simulation.active:
             logger.debug("skipping poll_current_conditions during rain simulation")
             return
-
-        provider_name = self._current_conditions_provider_name()
-        if provider_name is None:
-            logger.warning("no weather provider available for current conditions")
-            return
-
-        provider = self.weather_providers[provider_name]
-        fetch_current = getattr(provider, "fetch_current", None)
-        if fetch_current is None:
-            return
-
+        now = datetime.now(UTC)
         lat = self.config.location.latitude
         lon = self.config.location.longitude
-        now = datetime.now(UTC)
-        try:
-            current = await fetch_current(lat, lon)
-            with self.session_factory() as session:
-                self._update_provider_health(session, provider_name, ok=True)
-                self._store_current_conditions(
-                    session, provider_name=provider_name, current=current, now=now
-                )
-                session.commit()
-        except Exception as exc:
-            logger.exception("current conditions fetch failed for %s", provider_name)
-            with self.session_factory() as session:
-                self._update_provider_health(session, provider_name, ok=False, error=str(exc))
-                session.commit()
-            return
-
+        await self._poll_all_current(lat, lon, now)
         if run_eval:
             await self.run_evaluation()
 
-    async def poll_weather(self) -> None:
-        """Fetch current conditions and forecasts together, then evaluate once."""
-        if self.rain_simulation.active:
-            return
-        await self.poll_current_conditions(run_eval=False)
-        await self.poll_forecasts(run_eval=False)
-        await self.run_evaluation()
-
-    async def poll_forecasts(self, *, run_eval: bool = True) -> None:
-        if self.rain_simulation.active:
-            logger.debug("skipping poll_forecasts during rain simulation")
-            return
-        lat = self.config.location.latitude
-        lon = self.config.location.longitude
+    async def _poll_all_providers(
+        self, lat: float, lon: float, now: datetime
+    ) -> tuple[bool, bool, list[dict[str, Any]]]:
+        """One poll slot per provider per minute (forecast + current when available)."""
+        any_forecast = False
+        current_results: dict[str, CurrentConditions] = {}
+        snapshot_at = self._snapshot_fetched_at(now)
         all_forecasts: dict[str, list[HourlyForecast]] = {}
-        now = datetime.now(UTC)
+        poll_results: list[dict[str, Any]] = []
 
         for name in self.config.weather.providers:
             provider = self.weather_providers.get(name)
-            if not provider:
+            if provider is None:
                 continue
+            if not self.provider_poll_gate.can_poll(name, now):
+                reason = self.provider_poll_gate.skip_reason(name, now)
+                if reason:
+                    logger.debug("skip weather poll for %s (%s)", name, reason)
+                poll_results.append(
+                    {
+                        "provider": name,
+                        "forecast": "skipped",
+                        "current": "skipped",
+                        "detail": reason or "rate limited",
+                    }
+                )
+                continue
+
+            self.provider_poll_gate.mark_polled(name, now)
+            forecast_exc: Exception | None = None
+            current_exc: Exception | None = None
+            forecasts: list[HourlyForecast] | None = None
+            current: CurrentConditions | None = None
+
             try:
-                forecasts = await provider.fetch(lat, lon)
-                all_forecasts[name] = forecasts
+                forecasts = self._align_forecasts(
+                    await provider.fetch(lat, lon, timezone=self.config.timezone)
+                )
+            except Exception as exc:
+                forecast_exc = exc
+                logger.exception("forecast fetch failed for %s", name)
+
+            fetch_current = getattr(provider, "fetch_current", None)
+            if fetch_current is not None:
+                try:
+                    current = await fetch_current(lat, lon)
+                except Exception as exc:
+                    current_exc = exc
+                    logger.exception("current conditions fetch failed for %s", name)
+
+            if forecasts is None and current is None:
+                exc = forecast_exc or current_exc or RuntimeError("weather fetch failed")
                 with self.session_factory() as session:
-                    self._update_provider_health(session, name, ok=True)
+                    self._update_provider_health(session, name, ok=False, error=str(exc))
+                    session.commit()
+                self.provider_poll_gate.mark_failure(name, now)
+                if forecast_exc is not None:
+                    self._log_provider_error(name, kind="forecast", exc=forecast_exc)
+                if current_exc is not None:
+                    self._log_provider_error(name, kind="current", exc=current_exc)
+                poll_results.append(
+                    {
+                        "provider": name,
+                        "forecast": "error" if forecast_exc else "skipped",
+                        "current": "error" if current_exc else "skipped",
+                    }
+                )
+                continue
+
+            with self.session_factory() as session:
+                self._update_provider_health(session, name, ok=True)
+                if forecasts is not None:
                     session.execute(delete(ForecastRow).where(ForecastRow.provider == name))
                     for f in forecasts:
                         session.add(
@@ -794,24 +919,217 @@ class PumpService:
                                 hour_ts=f.hour_ts,
                                 pop_pct=f.pop_pct,
                                 rain_mm=f.rain_mm,
-                                fetched_at=now,
+                                fetched_at=snapshot_at,
                             )
                         )
                         session.add(
                             ForecastHistoryRow(
-                                fetched_at=now,
+                                fetched_at=snapshot_at,
                                 provider=name,
                                 hour_ts=f.hour_ts,
                                 pop_pct=f.pop_pct,
                                 rain_mm=f.rain_mm,
                             )
                         )
-                    session.commit()
-            except Exception as exc:
-                logger.exception("forecast fetch failed for %s", name)
-                with self.session_factory() as session:
-                    self._update_provider_health(session, name, ok=False, error=str(exc))
-                    session.commit()
+                session.commit()
+
+            if forecasts is not None:
+                all_forecasts[name] = forecasts
+                any_forecast = True
+            if current is not None:
+                current_results[name] = current
+
+            self.provider_poll_gate.mark_success(name, now)
+            if forecast_exc is not None:
+                self._log_provider_error(name, kind="forecast", exc=forecast_exc)
+            if current_exc is not None:
+                self._log_provider_error(name, kind="current", exc=current_exc)
+            poll_results.append(
+                {
+                    "provider": name,
+                    "forecast": "ok" if forecasts is not None else ("error" if forecast_exc else "n/a"),
+                    "current": "ok" if current is not None else ("error" if current_exc else "n/a"),
+                }
+            )
+
+        picked = self._pick_current_for_display(current_results)
+        if picked is not None:
+            provider_name, current = picked
+            with self.session_factory() as session:
+                self._store_current_conditions(
+                    session,
+                    provider_name=provider_name,
+                    current=current,
+                    now=snapshot_at,
+                )
+                session.commit()
+
+        if len(all_forecasts) >= 2:
+            self._log_provider_disagreement(all_forecasts)
+
+        if any_forecast:
+            logger.info("stored forecasts from %d providers", len(all_forecasts))
+        return any_forecast, bool(current_results), poll_results
+
+    def _log_weather_poll(self, poll_results: list[dict[str, Any]]) -> None:
+        if not poll_results:
+            return
+        names = [r["provider"] for r in poll_results]
+        self._log_event(
+            None,
+            "weather_poll",
+            f"Weather poll: {', '.join(names)}",
+            details={"providers": poll_results},
+        )
+
+    async def poll_weather(self) -> None:
+        """Fetch current conditions and forecasts from all providers, then evaluate once."""
+        if self.rain_simulation.active:
+            return
+        now = datetime.now(UTC)
+        lat = self.config.location.latitude
+        lon = self.config.location.longitude
+        any_forecast, had_current, poll_results = await self._poll_all_providers(lat, lon, now)
+        self._log_weather_poll(poll_results)
+        await self._poll_display_daily(lat, lon, now)
+        if any_forecast or had_current:
+            await self.run_evaluation()
+
+    def _provider_error_summary(self, exc: Exception) -> str:
+        text = str(exc).strip()
+        if "\n" in text:
+            text = text.split("\n", 1)[0]
+        if len(text) > 240:
+            return text[:237] + "..."
+        return text
+
+    def _log_provider_error(self, provider: str, *, kind: str, exc: Exception) -> None:
+        summary = self._provider_error_summary(exc)
+        self._log_event(
+            None,
+            "provider_error",
+            f"{provider} {kind} failed: {summary}",
+            details={"provider": provider, "kind": kind, "error": str(exc)},
+        )
+
+    async def refresh_weather(self) -> dict[str, Any]:
+        """Manual poll of current conditions and forecasts."""
+        if self.rain_simulation.active:
+            return {
+                "ok": False,
+                "message": "Weather poll disabled during rain simulation.",
+            }
+        await self.poll_weather()
+        status = self.get_status()
+        rain = await self.get_rain_state()
+        tz = self.config.timezone
+        health_rows = status["provider_health"]
+        errors = [h for h in health_rows if h.last_error]
+        ok_names = [h.provider for h in health_rows if not h.last_error]
+        message = f"Polled {len(health_rows)} provider(s): {len(ok_names)} OK"
+        if errors:
+            message += f", {len(errors)} error(s)"
+        current = status.get("current")
+        if current:
+            message += "; current conditions updated"
+        elif errors:
+            message += "; current conditions unavailable"
+        return {
+            "ok": len(errors) < len(health_rows),
+            "message": message,
+            "provider_health": [
+                {
+                    "provider": h.provider,
+                    "last_ok_at": h.last_ok_at.isoformat() if h.last_ok_at else None,
+                    "last_ok_at_local": format_local(h.last_ok_at, tz) if h.last_ok_at else None,
+                    "last_error": h.last_error,
+                }
+                for h in health_rows
+            ],
+            "rain": {
+                "is_raining": rain.is_raining,
+                "source": rain.source,
+                "confidence": rain.confidence,
+            },
+            "current": (
+                {
+                    "provider": current.provider,
+                    "fetched_at_local": format_local(current.fetched_at, tz),
+                    "description": weather_code_label(current.weather_code),
+                }
+                if current
+                else None
+            ),
+        }
+
+    async def _poll_provider_forecast(
+        self,
+        name: str,
+        lat: float,
+        lon: float,
+        now: datetime,
+    ) -> list[HourlyForecast] | None:
+        provider = self.weather_providers.get(name)
+        if provider is None:
+            return None
+        if not self.provider_poll_gate.can_poll(name, now):
+            reason = self.provider_poll_gate.skip_reason(name, now)
+            if reason:
+                logger.debug("skip forecast poll for %s (%s)", name, reason)
+            return None
+        self.provider_poll_gate.mark_polled(name, now)
+        try:
+            forecasts = self._align_forecasts(
+                await provider.fetch(lat, lon, timezone=self.config.timezone)
+            )
+        except Exception as exc:
+            logger.exception("forecast fetch failed for %s", name)
+            with self.session_factory() as session:
+                self._update_provider_health(session, name, ok=False, error=str(exc))
+                session.commit()
+            self.provider_poll_gate.mark_failure(name, now)
+            self._log_provider_error(name, kind="forecast", exc=exc)
+            return None
+        snapshot_at = self._snapshot_fetched_at(now)
+        with self.session_factory() as session:
+            self._update_provider_health(session, name, ok=True)
+            session.execute(delete(ForecastRow).where(ForecastRow.provider == name))
+            for f in forecasts:
+                session.add(
+                    ForecastRow(
+                        provider=name,
+                        hour_ts=f.hour_ts,
+                        pop_pct=f.pop_pct,
+                        rain_mm=f.rain_mm,
+                        fetched_at=snapshot_at,
+                    )
+                )
+                session.add(
+                    ForecastHistoryRow(
+                        fetched_at=snapshot_at,
+                        provider=name,
+                        hour_ts=f.hour_ts,
+                        pop_pct=f.pop_pct,
+                        rain_mm=f.rain_mm,
+                    )
+                )
+            session.commit()
+        self.provider_poll_gate.mark_success(name, now)
+        return forecasts
+
+    async def _poll_all_forecasts(
+        self,
+        lat: float,
+        lon: float,
+        now: datetime,
+        *,
+        run_eval: bool,
+    ) -> bool:
+        all_forecasts: dict[str, list[HourlyForecast]] = {}
+        for name in self.config.weather.providers:
+            forecasts = await self._poll_provider_forecast(name, lat, lon, now)
+            if forecasts is not None:
+                all_forecasts[name] = forecasts
 
         if len(all_forecasts) >= 2:
             self._log_provider_disagreement(all_forecasts)
@@ -820,21 +1138,38 @@ class PumpService:
             logger.info("stored forecasts from %d providers", len(all_forecasts))
             if run_eval:
                 await self.run_evaluation()
+            return True
+        return False
 
-        await self._poll_display_daily(lat, lon)
+    async def poll_forecasts(self, *, run_eval: bool = True) -> None:
+        if self.rain_simulation.active:
+            logger.debug("skipping poll_forecasts during rain simulation")
+            return
+        now = datetime.now(UTC)
+        lat = self.config.location.latitude
+        lon = self.config.location.longitude
+        await self._poll_all_forecasts(lat, lon, now, run_eval=run_eval)
+        await self._poll_display_daily(lat, lon, now)
 
-    async def _poll_display_daily(self, lat: float, lon: float) -> None:
+    async def _poll_display_daily(self, lat: float, lon: float, now: datetime) -> None:
         """Fetch 7-day outlook from Open-Meteo (display only)."""
+        gate_key = "open_meteo_daily"
+        if not self.provider_poll_gate.can_poll(gate_key, now):
+            return
+        self.provider_poll_gate.mark_polled(gate_key, now)
         provider = OpenMeteoProvider()
         try:
             current, daily = await provider.fetch_display(
                 lat, lon, timezone=self.config.timezone
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("display weather fetch failed")
+            self.provider_poll_gate.mark_failure(gate_key, now)
+            self._log_provider_error("open_meteo", kind="display", exc=exc)
             return
 
-        now = datetime.now(UTC)
+        self.provider_poll_gate.mark_success(gate_key, now)
+        snapshot_at = self._snapshot_fetched_at(now)
         with self.session_factory() as session:
             # 7-day outlook is Open-Meteo only; do not overwrite AccuWeather (or other) live current.
             if current is not None and self._current_conditions_provider_name() == "open_meteo":
@@ -846,7 +1181,7 @@ class PumpService:
                     precipitation_mm=current.precipitation_mm,
                     rain_mm=current.rain_mm if has_precip else 0.0,
                     is_day=current.is_day,
-                    fetched_at=now,
+                    fetched_at=snapshot_at,
                     has_precipitation=has_precip,
                     provider="open_meteo",
                 )
@@ -854,7 +1189,7 @@ class PumpService:
                     session,
                     provider_name="open_meteo",
                     current=display_current,
-                    now=now,
+                    now=snapshot_at,
                 )
             session.execute(delete(WeatherDailyRow))
             for day in daily:
@@ -1712,6 +2047,26 @@ class PumpService:
             "message": message,
         }
 
+    def _refresh_probe_cache_after_command(
+        self,
+        pump_name: str,
+        *,
+        device_on: bool,
+        adapter: str | None,
+    ) -> None:
+        """Align in-memory probe caches with a verified switch command."""
+        verified_adapter = adapter or "unknown"
+        if verified_adapter == "meross_cloud" and self.meross_session.configured:
+            self.meross_session.clear_togglex_cache()
+        suffix = "on" if device_on else "off"
+        if self._online_probe_cache is None:
+            self._online_probe_cache = {}
+        self._online_probe_cache[pump_name] = {
+            "status": "online",
+            "detail": f"{verified_adapter}:{suffix}",
+        }
+        self._online_probe_cache_at = time.monotonic()
+
     def _sync_probe_switch_states(self, online_map: dict[str, dict[str, str]]) -> None:
         """Persist live switch ON/OFF from a forced cloud probe into pump state."""
         for name, entry in online_map.items():
@@ -1846,18 +2201,24 @@ class PumpService:
         return cards
 
     def _log_provider_disagreement(self, all_forecasts: dict[str, list[HourlyForecast]]) -> None:
-        names = list(all_forecasts.keys())
+        tz = self.config.timezone
+        aligned = {name: self._align_forecasts(rows) for name, rows in all_forecasts.items()}
+        names = list(aligned.keys())
+        if len(names) < 2:
+            return
         a_name, b_name = names[0], names[1]
         disagreements: list[dict[str, Any]] = []
-        by_hour_a = {_as_utc(f.hour_ts): f for f in all_forecasts[a_name]}
-        by_hour_b = {_as_utc(f.hour_ts): f for f in all_forecasts[b_name]}
-        for hour in set(by_hour_a) | set(by_hour_b):
-            fa = by_hour_a.get(hour)
-            fb = by_hour_b.get(hour)
-            if fa and fb and (fa.pop_pct != fb.pop_pct or fa.rain_mm != fb.rain_mm):
+        by_hour_a = {_as_utc(f.hour_ts): f for f in aligned[a_name]}
+        by_hour_b = {_as_utc(f.hour_ts): f for f in aligned[b_name]}
+        for hour in set(by_hour_a) & set(by_hour_b):
+            fa = by_hour_a[hour]
+            fb = by_hour_b[hour]
+            if forecast_hour_mismatch(fa, fb):
+                local_hour = hour.astimezone(ZoneInfo(tz))
                 disagreements.append(
                     {
                         "hour": hour.isoformat(),
+                        "hour_local": local_hour.strftime("%m-%d %H:%M"),
                         a_name: {"pop": fa.pop_pct, "rain_mm": fa.rain_mm},
                         b_name: {"pop": fb.pop_pct, "rain_mm": fb.rain_mm},
                     }
@@ -1995,17 +2356,26 @@ class PumpService:
 
         await self._execute_commands(result.commands)
 
-        device_on_changes: list[tuple[str, bool, bool]] = []
         with self.session_factory() as session:
             rows = {r.name: r for r in session.scalars(select(PumpStateRow)).all()}
             for phase in result.pumps:
                 state_row = rows.get(phase.name)
                 if state_row is None:
                     continue
-                previous_on = state_row.device_on
+                previous_phase = state_row.phase
                 self._apply_phase_to_row(state_row, phase)
-                if previous_on != phase.device_on:
-                    device_on_changes.append((phase.name, previous_on, phase.device_on))
+                if previous_phase != phase.phase:
+                    self._log_event(
+                        phase.name,
+                        "phase_change",
+                        f"{previous_phase} → {phase.phase}",
+                        details={
+                            "previous_phase": previous_phase,
+                            "phase": phase.phase,
+                            "mode": phase.mode,
+                        },
+                        session=session,
+                    )
                 if phase.device_on:
                     state_row.runtime_continuous_min += self.config.rules.evaluate_minutes
                     state_row.runtime_today_min += self.config.rules.evaluate_minutes
@@ -2015,14 +2385,6 @@ class PumpService:
             session.commit()
 
         self._extend_until_auto_manual_reverts(now)
-
-        for name, previous_on, new_on in device_on_changes:
-            self._log_event(
-                name,
-                "device_on_change",
-                f"device_on={new_on}",
-                details={"previous": previous_on},
-            )
 
         return result
 
@@ -2186,6 +2548,11 @@ class PumpService:
                         self.hardware.record_pump_success(pump_name)
                         if notify_on_success:
                             await self.notifier.send(f"pumpd {pump_name}", reason)
+                        self._refresh_probe_cache_after_command(
+                            pump_name,
+                            device_on=turn_on,
+                            adapter=cloud_adapter or send_result.adapter,
+                        )
                         return CommandResult(
                             success=True,
                             adapter=send_result.adapter,
@@ -2738,7 +3105,7 @@ class PumpService:
         if self._simulation_drain_backup is not None:
             self.config.rules.post_rain_drain_minutes = self._simulation_drain_backup
             self._simulation_drain_backup = None
-        await self.poll_forecasts()
+        await self.poll_weather()
         await self.run_evaluation()
 
     async def _run_auto_rain_simulation(self) -> None:
@@ -2836,10 +3203,90 @@ class PumpService:
                     "ts_local": ts_utc.astimezone(tz).strftime("%m-%d %H:%M:%S"),
                     "pump_name": row.pump_name,
                     "event_type": row.event_type,
+                    "event_type_label": event_type_label(row.event_type),
+                    "category": event_category(row.event_type),
                     "reason": row.reason,
                 }
             )
         return formatted
+
+    def get_events_for_types(
+        self,
+        event_types: frozenset[str] | set[str],
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[EventRow]:
+        with self.session_factory() as session:
+            q = (
+                select(EventRow)
+                .where(EventRow.event_type.in_(event_types))
+                .order_by(EventRow.ts.desc())
+            )
+            if since is not None:
+                q = q.where(EventRow.ts >= since)
+            q = q.limit(limit)
+            return list(session.scalars(q).all())
+
+    def get_categorized_events_for_admin(
+        self,
+        *,
+        days: int = 7,
+        per_category: int = 100,
+    ) -> dict[str, list[dict[str, Any]]]:
+        since = datetime.now(UTC) - timedelta(days=days)
+        categories: tuple[tuple[str, frozenset[str]], ...] = (
+            ("pump", PUMP_STATE_EVENT_TYPES),
+            ("operational", OPERATIONAL_EVENT_TYPES),
+            ("weather", WEATHER_EVENT_TYPES),
+        )
+        return {
+            cat: self.format_events_for_ui(
+                self.get_events_for_types(types, since=since, limit=per_category)
+            )
+            for cat, types in categories
+        }
+
+    def backfill_turn_off_from_shutdown(self, *, days: int = 7) -> int:
+        """Insert missing turn_off rows mirroring shutdown pump-off events (same timestamp)."""
+        since = datetime.now(UTC) - timedelta(days=days)
+        created = 0
+        with self.session_factory() as session:
+            shutdowns = list(
+                session.scalars(
+                    select(EventRow)
+                    .where(EventRow.event_type == "shutdown")
+                    .where(EventRow.ts >= since)
+                    .where(EventRow.pump_name.is_not(None))
+                    .order_by(EventRow.ts)
+                ).all()
+            )
+            for shutdown in shutdowns:
+                if "pump commanded off" not in shutdown.reason:
+                    continue
+                window = timedelta(seconds=30)
+                existing = session.scalar(
+                    select(EventRow.id)
+                    .where(EventRow.pump_name == shutdown.pump_name)
+                    .where(EventRow.event_type == "turn_off")
+                    .where(EventRow.ts >= shutdown.ts - window)
+                    .where(EventRow.ts <= shutdown.ts + window)
+                    .limit(1)
+                )
+                if existing is not None:
+                    continue
+                session.add(
+                    EventRow(
+                        ts=shutdown.ts,
+                        pump_name=shutdown.pump_name,
+                        event_type="turn_off",
+                        reason=shutdown.reason,
+                        details_json=shutdown.details_json,
+                    )
+                )
+                created += 1
+            session.commit()
+        return created
 
     def get_control_history(
         self,
@@ -2923,7 +3370,14 @@ class PumpService:
                     select(EventRow)
                     .where(
                         EventRow.event_type.in_(
-                            ("turn_on", "turn_off", "reconcile", "device_on_change")
+                            (
+                                "turn_on",
+                                "turn_off",
+                                "reconcile",
+                                "shutdown",
+                                "provider_error",
+                                "provider_disagreement",
+                            )
                         )
                     )
                     .where(EventRow.ts >= event_lookback)

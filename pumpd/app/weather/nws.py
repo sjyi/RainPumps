@@ -16,7 +16,9 @@ USER_AGENT = "pumpd/1.1 (rain pump controller)"
 class NwsProvider(WeatherProvider):
     name = "nws"
 
-    async def fetch(self, latitude: float, longitude: float) -> list[HourlyForecast]:
+    async def fetch(
+        self, latitude: float, longitude: float, *, timezone: str = "UTC"
+    ) -> list[HourlyForecast]:
         if not is_us_location(latitude, longitude):
             return []
 

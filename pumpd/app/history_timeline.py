@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from app.config import AppConfig
+from app.event_log import TIMELINE_PUMP_STATE_TYPES
 from app.engine import _as_utc
 from app.models import EventRow
 from app.pump_card_groups import group_pump_cards
@@ -59,14 +60,41 @@ def event_state_change(row: EventRow) -> bool | None:
         return False
     if row.event_type == "reconcile":
         return _parse_reconcile_state(row.reason)
-    if row.event_type == "device_on_change":
-        return _parse_reconcile_state(row.reason)
+    if row.event_type == "shutdown":
+        lowered = (row.reason or "").lower()
+        if "commanded off" in lowered:
+            return False
     return None
+
+
+WEATHER_TIMELINE_EVENT_TYPES = frozenset({"provider_error", "provider_disagreement"})
 
 
 def event_is_timeline_marker(row: EventRow) -> bool:
     """All turn_on/turn_off rows appear as markers (failed ones use a distinct style)."""
     return row.event_type in ("turn_on", "turn_off") and bool(row.pump_name)
+
+
+def format_weather_timeline_marker(row: EventRow) -> dict[str, Any] | None:
+    if row.event_type not in WEATHER_TIMELINE_EVENT_TYPES:
+        return None
+    details = _parse_event_details(row)
+    provider = str(details.get("provider") or "weather")
+    if row.event_type == "provider_error":
+        action = f"{provider} failed"
+        failed = True
+    else:
+        action = "Forecast mismatch"
+        failed = False
+    return {
+        "ts": _as_utc(row.ts).isoformat(),
+        "pump_name": provider,
+        "event_type": row.event_type,
+        "action": action,
+        "reason": row.reason,
+        "failed": failed,
+        "weather": True,
+    }
 
 
 def format_timeline_marker(row: EventRow) -> dict[str, Any] | None:
@@ -187,6 +215,8 @@ def extract_state_changes(events: list[EventRow]) -> dict[str, list[tuple[dateti
     for row in events:
         pump = row.pump_name
         if not pump:
+            continue
+        if row.event_type not in TIMELINE_PUMP_STATE_TYPES:
             continue
         on = event_state_change(row)
         if on is None:
@@ -386,20 +416,9 @@ def build_history_timeline(
     idle_gap = timedelta(minutes=idle_gap_minutes)
     changes_by_pump = extract_state_changes(events)
     changes_by_pump = apply_inferred_on_from_failed_commands(events, changes_by_pump)
-    if current_state:
-        changes_by_pump = apply_current_pump_states(
-            changes_by_pump,
-            current_state=current_state,
-            updated_at_by_pump=updated_at_by_pump or {},
-            range_end=range_end,
-        )
 
     all_pump_names = [card["name"] for card in pump_cards]
-    system_current = (
-        any(current_state.get(name, False) for name in all_pump_names)
-        if current_state
-        else None
-    )
+    system_current = None
 
     system_segments = merge_or_segments(
         changes_by_pump,
@@ -416,31 +435,24 @@ def build_history_timeline(
     for group in groups:
         pumps = group["pumps"]
         pump_names = [p["name"] for p in pumps]
-        device_current = (
-            any(current_state.get(name, False) for name in pump_names)
-            if current_state
-            else None
-        )
         device_segments = build_or_track_segments(
             changes_by_pump,
             pump_names,
             range_start,
             range_end,
-            current_at_end=device_current,
+            current_at_end=None,
         )
         switches = [
             {
                 "name": pump["name"],
                 "label": _switch_label(pump),
                 "switch_code": pump.get("switch_code") or "switch_1",
-                "device_on": current_state.get(pump["name"]) if current_state else None,
+                "device_on": None,
                 "segments": build_track_segments(
                     changes_by_pump.get(pump["name"], []),
                     range_start,
                     range_end,
-                    current_at_end=(
-                        current_state.get(pump["name"]) if current_state else None
-                    ),
+                    current_at_end=None,
                 ),
             }
             for pump in pumps
@@ -472,6 +484,8 @@ def build_history_timeline(
     for row in events:
         marker = format_timeline_marker(row)
         if marker is None:
+            marker = format_weather_timeline_marker(row)
+        if marker is None:
             continue
         ts = _as_utc(row.ts)
         if ts < range_start_utc or ts > range_end_utc:
@@ -484,6 +498,10 @@ def build_history_timeline(
         "range_end": range_end.isoformat(),
         "idle_gap_minutes": idle_gap_minutes,
         "system": {"label": "System", "segments": system_segments},
+        "weather_audit": {
+            "label": "Weather",
+            "segments": [],
+        },
         "devices": devices,
         "markers": markers,
     }

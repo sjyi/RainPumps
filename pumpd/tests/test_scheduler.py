@@ -8,7 +8,7 @@ from app.config import AppConfig, RulesConfig, WeatherConfig
 from app.scheduler import create_scheduler
 
 
-def test_weather_poll_jobs_use_independent_intervals() -> None:
+def test_weather_poll_uses_single_combined_job() -> None:
     config = AppConfig(
         weather=WeatherConfig(poll_minutes=15, current_poll_minutes=5),
         rules=RulesConfig(evaluate_minutes=10),
@@ -16,10 +16,8 @@ def test_weather_poll_jobs_use_independent_intervals() -> None:
     service = MagicMock()
     scheduler = create_scheduler(config, service)
 
-    forecast_job = scheduler.get_job("poll_forecasts")
-    current_job = scheduler.get_job("poll_current_conditions")
-    assert forecast_job is not None
-    assert current_job is not None
-    assert forecast_job.trigger.interval.total_seconds() == 15 * 60
-    assert current_job.trigger.interval.total_seconds() == 5 * 60
-    assert scheduler.get_job("poll_weather") is None
+    weather_job = scheduler.get_job("poll_weather")
+    assert weather_job is not None
+    assert weather_job.trigger.interval.total_seconds() == 5 * 60
+    assert scheduler.get_job("poll_forecasts") is None
+    assert scheduler.get_job("poll_current_conditions") is None

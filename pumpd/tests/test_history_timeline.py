@@ -17,6 +17,7 @@ from app.history_timeline import (
     event_state_change,
     extract_state_changes,
     format_timeline_marker,
+    format_weather_timeline_marker,
 )
 from app.models import EventRow
 
@@ -182,7 +183,7 @@ def test_all_turn_events_become_markers() -> None:
     assert marker["failed"] is True
 
 
-def test_timeline_matches_current_device_off() -> None:
+def test_timeline_ignores_live_state_without_turn_off_event() -> None:
     now = datetime.now(UTC)
     start = now - timedelta(hours=4)
     turned_on = start + timedelta(hours=1)
@@ -207,11 +208,11 @@ def test_timeline_matches_current_device_off() -> None:
         updated_at_by_pump={"smart_switch": updated},
     )
     switch_segments = timeline["devices"][0]["switches"][0]["segments"]
-    assert switch_segments[-1]["kind"] == "off"
+    assert switch_segments[-1]["kind"] == "on"
 
 
-def test_stale_updated_at_still_ends_off() -> None:
-    """updated_at before last turn_on must not leave timeline showing ON at now."""
+def test_missing_turn_off_stays_on_from_events() -> None:
+    """Timeline ends ON when the last logged event is turn_on (no live DB snap)."""
     now = datetime.now(UTC)
     start = now - timedelta(hours=4)
     turned_on = now - timedelta(hours=1)
@@ -241,11 +242,10 @@ def test_stale_updated_at_still_ends_off() -> None:
         updated_at_by_pump={"1st_fl_roof_302_switch_3": stale_updated},
     )
     segments = timeline["devices"][0]["switches"][0]["segments"]
-    assert segments[-1]["kind"] == "off"
-    assert timeline["devices"][0]["switches"][0]["device_on"] is False
+    assert segments[-1]["kind"] == "on"
 
 
-def test_device_on_change_event_updates_history() -> None:
+def test_turn_off_event_updates_history() -> None:
     now = datetime.now(UTC)
     start = now - timedelta(hours=2)
     events = [
@@ -257,10 +257,9 @@ def test_device_on_change_event_updates_history() -> None:
         ),
         _event(
             "1st_fl_roof_302_switch_3",
-            "device_on_change",
+            "turn_off",
             start + timedelta(minutes=40),
-            reason="device_on=False",
-            details_json='{"previous": true}',
+            details_json='{"success": true}',
         ),
     ]
     pump_cards = [
@@ -278,6 +277,19 @@ def test_device_on_change_event_updates_history() -> None:
         range_end=now,
         current_state={"1st_fl_roof_302_switch_3": False},
     )
+    segments = timeline["devices"][0]["switches"][0]["segments"]
+    assert segments[-1]["kind"] == "off"
+
+
+def test_shutdown_event_ends_on_segment() -> None:
+    now = datetime.now(UTC)
+    start = now - timedelta(hours=3)
+    events = [
+        _event("pump_a", "turn_on", start + timedelta(hours=1)),
+        _event("pump_a", "shutdown", start + timedelta(hours=2), reason="pump commanded off on shutdown"),
+    ]
+    pump_cards = [{"name": "pump_a", "switch_code": "switch_1"}]
+    timeline = build_history_timeline(events, pump_cards, range_start=start, range_end=now)
     segments = timeline["devices"][0]["switches"][0]["segments"]
     assert segments[-1]["kind"] == "off"
 
@@ -347,11 +359,52 @@ def test_device_expandable_when_multi_switch() -> None:
     assert len(timeline["devices"][0]["switches"]) == 2
 
 
+def test_format_weather_provider_error_marker() -> None:
+    now = datetime.now(UTC)
+    row = EventRow(
+        ts=now,
+        pump_name=None,
+        event_type="provider_error",
+        reason="accuweather current failed: 403 Forbidden",
+        details_json='{"provider": "accuweather", "kind": "current"}',
+    )
+    marker = format_weather_timeline_marker(row)
+    assert marker is not None
+    assert marker["weather"] is True
+    assert marker["failed"] is True
+    assert marker["pump_name"] == "accuweather"
+    assert "403" in marker["reason"]
+
+
+def test_timeline_includes_weather_error_markers() -> None:
+    now = datetime.now(UTC)
+    start = now - timedelta(hours=24)
+    events = [
+        EventRow(
+            ts=now - timedelta(hours=1),
+            pump_name=None,
+            event_type="provider_error",
+            reason="accuweather forecast failed: 403",
+            details_json='{"provider": "accuweather", "kind": "forecast"}',
+        ),
+    ]
+    pump_cards = [{"name": "pump_a", "switch_code": "switch_1"}]
+    timeline = build_history_timeline(
+        events,
+        pump_cards,
+        range_start=start,
+        range_end=now,
+    )
+    assert len(timeline["markers"]) == 1
+    assert timeline["markers"][0]["event_type"] == "provider_error"
+
+
 def test_timeline_api(client: TestClient) -> None:
     resp = client.get("/api/history/timeline")
     assert resp.status_code == 200
     data = resp.json()
     assert "system" in data
+    assert "weather_audit" in data
     assert "devices" in data
     assert "markers" in data
 

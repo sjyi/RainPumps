@@ -219,8 +219,7 @@ def create_router(config: AppConfig, service: PumpService, scheduler: Any) -> AP
         status = service.get_status()
         rain = await service.get_rain_state()
         health = _health_summary(config, service, scheduler)
-        events = service.get_events(limit=50)
-        events_ui = service.format_events_for_ui(events)
+        events_categorized = service.get_categorized_events_for_admin(days=7, per_category=100)
         forecast_history = service.get_forecast_history(limit=200, hours=48)
         pump_cards = await service.get_pump_cards(refresh_cloud=True)
         pump_card_groups = group_pump_cards(pump_cards, config=config)
@@ -236,7 +235,7 @@ def create_router(config: AppConfig, service: PumpService, scheduler: Any) -> AP
                 "status": status,
                 "rain": rain,
                 "health": health,
-                "events": events_ui,
+                "events_categorized": events_categorized,
                 "forecast_history": forecast_history,
                 "pump_cards": pump_cards,
                 "pump_card_groups": pump_card_groups,
@@ -295,6 +294,11 @@ def create_router(config: AppConfig, service: PumpService, scheduler: Any) -> AP
     @router.get("/partials/status", response_class=RedirectResponse)
     async def partial_status_legacy() -> RedirectResponse:
         return RedirectResponse(url="/partials/user/status", status_code=302)
+
+    @router.post("/api/weather/poll")
+    async def poll_weather_now() -> dict[str, Any]:
+        """Fetch current conditions and forecasts from all configured providers."""
+        return await service.refresh_weather()
 
     @router.post("/api/devices/probe-status")
     async def probe_device_status() -> dict[str, Any]:

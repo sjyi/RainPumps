@@ -19,7 +19,9 @@ class WeatherProvider(ABC):
     name: str
 
     @abstractmethod
-    async def fetch(self, latitude: float, longitude: float) -> list[HourlyForecast]:
+    async def fetch(
+        self, latitude: float, longitude: float, *, timezone: str = "UTC"
+    ) -> list[HourlyForecast]:
         raise NotImplementedError
 
 

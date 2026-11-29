@@ -474,7 +474,9 @@
         ? "tl-track tl-track-aggregate tl-track-system"
         : trackMode === "device-aggregate"
           ? "tl-track tl-track-aggregate tl-track-device"
-          : "tl-track tl-track-switch";
+          : trackMode === "weather"
+            ? "tl-track tl-track-weather"
+            : "tl-track tl-track-switch";
     let segHtml = "";
 
     for (const seg of segments || []) {
@@ -506,17 +508,31 @@
     }
 
     let markerHtml = "";
-    if (!isAggregate) {
+    const showMarkers =
+      trackMode === "switch" || trackMode === "weather" || trackMode === "system";
+    if (showMarkers) {
       const { w: markerW, h: markerH } = markerSize(zoom || 1);
       markerHtml = (markers || [])
         .map((m) => {
           const ts = parseMs(m.ts);
           if (ts < rangeStartMs || ts > rangeEndMs) return "";
           const x = msToX(ts, rangeStartMs, pxPerMinute);
-          let cls = m.event_type === "turn_on" ? "on" : "off";
-          if (m.failed) cls += " failed";
-          const failNote = m.failed ? " (verify failed)" : "";
-          const title = `${m.action}${failNote} · ${formatTs(m.ts, timeZone)}\n${m.pump_name}\n${m.reason || ""}`;
+          let cls;
+          if (m.event_type === "provider_error") {
+            cls = "weather failed";
+          } else if (m.event_type === "provider_disagreement") {
+            cls = "weather";
+          } else {
+            cls = m.event_type === "turn_on" ? "on" : "off";
+            if (m.failed) cls += " failed";
+          }
+          const failNote =
+            m.failed && m.event_type !== "provider_error" ? " (verify failed)" : "";
+          const who =
+            m.event_type === "provider_error" || m.event_type === "provider_disagreement"
+              ? m.pump_name || "weather"
+              : m.pump_name;
+          const title = `${m.action}${failNote} · ${formatTs(m.ts, timeZone)}\n${who}\n${m.reason || ""}`;
           return `<span class="tl-marker tl-marker-${cls}" data-ts="${escapeAttr(m.ts)}" style="left:${x}px;width:${markerW}px;height:${markerH}px;transform:translateX(-${markerW / 2}px)" title="${escapeAttr(title)}"></span>`;
         })
         .join("");
@@ -558,7 +574,11 @@
         const fail = m.failed ? " tl-event-failed" : "";
         const action = m.failed && m.event_type === "turn_on" ? `${m.action}?` : m.action;
         const when = m.ts_local || formatTs(m.ts, timeZone);
-        const label = `${when} · ${m.pump_name} · ${action}`;
+        const isWeather =
+          m.event_type === "provider_error" || m.event_type === "provider_disagreement";
+        const label = isWeather
+          ? `${when} · weather · ${action}`
+          : `${when} · ${m.pump_name} · ${action}`;
         return `<li><button type="button" class="tl-event-jump${fail}" data-ts="${escapeAttr(m.ts)}" title="${escapeAttr(m.reason || "")}">${escapeAttr(label)}</button></li>`;
       })
       .join("");
@@ -601,9 +621,13 @@
     const gridColumn = renderGridColumn(gridTicks, trackWidth, LABEL_WIDTH);
     const dateBand = renderDateBand(dayBands, trackWidth);
     const axis = renderTimeAxis(labelTicks, trackWidth);
+    const isWeatherMarker = (m) =>
+      m.event_type === "provider_error" || m.event_type === "provider_disagreement";
+    const weatherMarkers = (data.markers || []).filter(isWeatherMarker);
+    const pumpMarkers = (data.markers || []).filter((m) => !isWeatherMarker(m));
     const systemTrack = renderLinearTrack(
       data.system.segments,
-      data.markers,
+      pumpMarkers,
       rangeStartMs,
       rangeEndMs,
       pxPerMinute,
@@ -611,10 +635,30 @@
       zoom,
       "system"
     );
+    const weatherAudit = data.weather_audit || { label: "Weather", segments: [] };
+    const weatherTrack = renderLinearTrack(
+      weatherAudit.segments,
+      weatherMarkers,
+      rangeStartMs,
+      rangeEndMs,
+      pxPerMinute,
+      timeZone,
+      zoom,
+      "weather"
+    );
 
     const systemToggle = `<button type="button" class="tl-toggle" data-toggle="system" aria-expanded="${expanded.system ? "true" : "false"}">${expanded.system ? "▼" : "▶"}</button>`;
     const systemLabel = `${data.system.label} <span class="tl-track-kind">any pump</span>`;
     let rows = renderRow(systemLabel, systemTrack, systemToggle, "tl-row-system tl-row-aggregate", trackWidth, true);
+    const weatherLabel = `${weatherAudit.label || "Weather"} <span class="tl-track-kind">provider audit</span>`;
+    rows += renderRow(
+      weatherLabel,
+      weatherTrack,
+      `<span class="tl-toggle-spacer"></span>`,
+      "tl-row-weather",
+      trackWidth,
+      true
+    );
 
     if (expanded.system) {
       for (const device of data.devices || []) {
@@ -714,8 +758,10 @@
         <span><i class="tl-marker tl-marker-on tl-legend-marker"></i> turn on</span>
         <span><i class="tl-marker tl-marker-off tl-legend-marker"></i> turn off</span>
         <span><i class="tl-marker tl-marker-on failed tl-legend-marker"></i> failed command</span>
+        <span><i class="tl-marker tl-marker-weather failed tl-legend-marker"></i> weather provider error</span>
+        <span><i class="tl-marker tl-marker-weather tl-legend-marker"></i> forecast mismatch</span>
       </div>
-      ${renderRecentEvents(data.markers, timeZone, data.timezone, loadRecentEventsExpanded())}`;
+      `;
   }
 
   function scrollToNow(scrollEl) {

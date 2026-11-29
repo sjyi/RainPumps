@@ -812,8 +812,29 @@
     }
 
     var probeDevicesInFlight = false;
+    var probeWeatherInFlight = false;
     var manualDrainInFlight = false;
     var revertAllAutoInFlight = false;
+
+    async function pollCurrentWeather(statusEl) {
+      if (probeWeatherInFlight) return;
+      probeWeatherInFlight = true;
+      if (statusEl) statusEl.textContent = 'Checking current weather…';
+      try {
+        var response = await fetch('/api/weather/poll', { method: 'POST' });
+        if (!response.ok) {
+          if (statusEl) statusEl.textContent = 'Weather poll failed.';
+          return;
+        }
+        var data = await response.json();
+        if (statusEl && data.message) statusEl.textContent = data.message;
+        if (window.htmx) htmx.trigger('#status-panel', 'load');
+      } catch (err) {
+        if (statusEl) statusEl.textContent = 'Weather poll failed.';
+      } finally {
+        probeWeatherInFlight = false;
+      }
+    }
 
     async function probeAllDeviceConnections(statusEl) {
       if (probeDevicesInFlight) return;
@@ -881,6 +902,14 @@
         var bar = probeBtn.closest('.device-probe-bar');
         var statusEl = bar ? bar.querySelector('.probe-devices-status') : null;
         probeAllDeviceConnections(statusEl);
+        return;
+      }
+
+      var weatherBtn = evt.target.closest('.probe-weather-btn');
+      if (weatherBtn) {
+        var weatherBar = weatherBtn.closest('.device-probe-bar');
+        var weatherStatusEl = weatherBar ? weatherBar.querySelector('.probe-devices-status') : null;
+        pollCurrentWeather(weatherStatusEl);
         return;
       }
 

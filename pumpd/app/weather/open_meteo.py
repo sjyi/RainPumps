@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -16,13 +17,15 @@ OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 class OpenMeteoProvider(WeatherProvider):
     name = "open_meteo"
 
-    async def fetch(self, latitude: float, longitude: float) -> list[HourlyForecast]:
+    async def fetch(
+        self, latitude: float, longitude: float, *, timezone: str = "UTC"
+    ) -> list[HourlyForecast]:
         params: dict[str, str | int | float] = {
             "latitude": latitude,
             "longitude": longitude,
             "hourly": "precipitation_probability,rain",
             "forecast_days": 2,
-            "timezone": "UTC",
+            "timezone": timezone,
         }
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.get(OPEN_METEO_URL, params=params)
@@ -33,8 +36,12 @@ class OpenMeteoProvider(WeatherProvider):
         pops: list[float | None] = data["hourly"]["precipitation_probability"]
         rains: list[float | None] = data["hourly"]["rain"]
         results: list[HourlyForecast] = []
+        tz = ZoneInfo(timezone)
         for t, pop, rain in zip(times, pops, rains, strict=True):
-            hour_ts = datetime.fromisoformat(t).replace(tzinfo=UTC)
+            hour_local = datetime.fromisoformat(t)
+            if hour_local.tzinfo is None:
+                hour_local = hour_local.replace(tzinfo=tz)
+            hour_ts = hour_local.astimezone(UTC)
             results.append(
                 HourlyForecast(
                     hour_ts=hour_ts,
